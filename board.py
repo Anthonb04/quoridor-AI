@@ -18,8 +18,8 @@ class Board:
         self.totalWalls = walls
         self.nrPlayers = nrPlayers
         self.players = [Player(x, y, Symbol(str(playerID + 1)), walls) for playerID, (x, y, walls) in enumerate(self._initialize_players(nrPlayers, width, height, walls))]
-        for player in self.players:
-            print(player)
+        #for player in self.players:
+            #print(player)
 
     def _initialize_players(self, nrPlayers, width, height, walls):
         """
@@ -38,6 +38,15 @@ class Board:
         elif nrPlayers == 4:
             positions = [(width // 2, 0, walls), (width // 2, height - 1, walls), (0, height // 2, walls), (width - 1, height // 2, walls)]
         return positions
+    
+    # In board.py, inside the Board class
+    def clone(self):
+        """Creates a fast, deep copy of the board state."""
+        cloned_board = Board(self.width, self.height, self.totalWalls, self.nrPlayers)
+        cloned_board.horizontalWalls = self.horizontalWalls.copy()
+        cloned_board.verticalWalls = self.verticalWalls.copy()
+        cloned_board.players = [p.clone() for p in self.players]
+        return cloned_board
 
 
 
