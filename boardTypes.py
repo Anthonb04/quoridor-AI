@@ -12,9 +12,10 @@ class Direction(Enum):
     JUMP_RIGHT = 8
 
     JUMP_UP_LEFT = 9
-    JUMP_UP_RIGHT = 10
-    JUMP_DOWN_LEFT = 11
-    JUMP_DOWN_RIGHT = 12
+    JUMP_DOWN_RIGHT = 10
+    JUMP_UP_RIGHT = 11
+    JUMP_DOWN_LEFT = 12
+    
 
 class Symbol(Enum):
     PLAYER_1 = '1'

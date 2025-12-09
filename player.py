@@ -17,3 +17,10 @@ class Player:
     def clone(self):
         """Creates a fast, deep copy of the player state."""
         return Player(self.x, self.y, self.playerID, self.walls)
+    
+    def rotate(self, width, height,):
+        self.x = width - self.x - 1
+        self.y = height - self.y - 1
+
+        self.playerID = Symbol.PLAYER_2 if self.playerID == Symbol.PLAYER_1 else Symbol.PLAYER_1
+        return self

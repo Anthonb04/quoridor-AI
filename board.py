@@ -43,12 +43,17 @@ class Board:
     def clone(self):
         """Creates a fast, deep copy of the board state."""
         cloned_board = Board(self.width, self.height, self.totalWalls, self.nrPlayers)
-        cloned_board.horizontalWalls = self.horizontalWalls.copy()
-        cloned_board.verticalWalls = self.verticalWalls.copy()
+        cloned_board.horizontalWalls = [row.copy() for row in self.horizontalWalls]
+        cloned_board.verticalWalls = [row.copy() for row in self.verticalWalls]
         cloned_board.players = [p.clone() for p in self.players]
         return cloned_board
 
 
+    def rotate(self):
+        self.horizontalWalls = [y[::-1] for y in self.horizontalWalls[::-1]]
+        self.verticalWalls = [x[::-1] for x in self.verticalWalls[::-1]]
+        self.players = [p.rotate(self.width, self.height) for p in self.players]
 
+        
 
 

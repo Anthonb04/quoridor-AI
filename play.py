@@ -1,10 +1,11 @@
 import torch
 import random
 import numpy as np
+from time import sleep
 
 from game import Game
 from model import QuoridorNet
-from train import state_to_tensor, get_action_space_mapping, BOARD_SIZE, NUM_CHANNELS
+from trainWeirdIde import state_to_tensor, get_action_space_mapping, BOARD_SIZE, NUM_CHANNELS
 from boardTypes import Direction, WallOrientation
 
 DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -27,7 +28,13 @@ def get_ai_move(model, game_instance):
     policy = torch.exp(log_policy).squeeze().cpu().numpy()
 
     # 3. Get valid moves from the game
-    game_valid_actions = game_instance.valid_moves()
+    pawn_moves = game_instance.valid_moves()
+    wall_placements = game_instance.all_valid_walls_placement()
+
+    # Convert wall placements from (orientation, x, y) to (x, y, orientation) to match action mapping
+    wall_placements_converted = [(x, y, orientation) for orientation, x, y in wall_placements]
+
+    game_valid_actions = pawn_moves + wall_placements_converted
     
     # Filter policy to only valid actions
     valid_action_indices = []
@@ -46,8 +53,14 @@ def get_ai_move(model, game_instance):
     # Normalize the probabilities for valid actions
     sum_probs = np.sum(valid_policy_probs)
     if sum_probs == 0: # Fallback if all valid actions had 0 probability (e.g., due to ReLU in policy head)
-        print("Warning: All valid actions had zero probability. Choosing randomly among valid actions.")
-        chosen_action_idx = random.choice(valid_action_indices)
+        print("Warning: All valid actions had zero probability. Choosing shortest path to win instead.")
+        move = game_instance.shortest_path_to_win_next_move(game_instance.get_current_player())
+        # If invalid random
+        if move not in game_valid_actions:
+            print(f"Error: AI chose an invalid move {move}. Falling back to random valid move.")
+            move = random.choice(game_valid_actions)
+        return move
+        
     else:
         valid_policy_probs /= sum_probs
         # 5. Find the best valid move from the policy (highest probability)
@@ -76,13 +89,17 @@ def play_game():
             print("Please ensure your model architecture matches the saved checkpoint, or delete the old model file and retrain.")
         return
 
-    game = Game(BOARD_SIZE, BOARD_SIZE, 20, 2)
-    human_player_id = 2 # Let's say human is Player 1
+    game = Game(BOARD_SIZE, BOARD_SIZE, 20, 2, 50)
+    human_player_id = 0 # If 0 no human player if 1 the human is the first player 2 second and so on
 
     while not game.game_over():
         game.display_board()
         current_player = game.get_current_player()
-        print(f"Current player: {current_player.playerID.value}")
+        print(f"Current player: {current_player.playerID.value}, Walls remaining: {current_player.walls}, Turn: {game.turn_count}")
+
+        if human_player_id == 0:
+            sleep(0.5)
+
 
         if current_player.playerID.value == str(human_player_id):
             # Human's turn
@@ -93,6 +110,10 @@ def play_game():
                 'down': Direction.DOWN, 'd': Direction.DOWN,
                 'left': Direction.LEFT, 'l': Direction.LEFT,
                 'right': Direction.RIGHT, 'r': Direction.RIGHT,
+                'jump_up': Direction.JUMP_UP, 'ju': Direction.JUMP_UP,
+                'jump_down': Direction.JUMP_DOWN, 'jd': Direction.JUMP_DOWN,
+                'jump_left': Direction.JUMP_LEFT, 'jl': Direction.JUMP_LEFT,
+                'jump_right': Direction.JUMP_RIGHT, 'jr': Direction.JUMP_RIGHT
             }
             
             # Basic pawn move
@@ -136,16 +157,17 @@ def play_game():
                 x, y, orientation = ai_move
                 game.place_wall(x, y, orientation)
 
-        # Check for game over condition
-        if game.game_over():
-            winner = game.get_winner()
-            game.display_board()
-            if winner:
-                print(f"Player {winner.playerID.value} has won!")
-            else:
-                print("The game is a draw!")
-            break
         game.next_turn()
+
+    winner = game.get_winner()
+    game.display_board()
+    print("Game over!")
+    if winner:
+        print(f"Player {winner.playerID.value} has won!")
+    else:
+        print("The game is a draw!")
+
+    print(game.get_winner_ai_coef())
 
 if __name__ == "__main__":
     play_game()
