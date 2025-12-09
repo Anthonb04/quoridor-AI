@@ -74,6 +74,7 @@ while not quoridor.game_over():
         mcts_prob = mcts.search(neutral_state)
         action = rotate.int_to_player_action(np.argmax(mcts_prob))
         print(action)
+        print(np.argmax(mcts_prob))
         #action = quoridor.change_perspectiv_for_action(action)
         #print(action)
 
