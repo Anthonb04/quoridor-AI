@@ -1,17 +1,23 @@
 from game import Game
-from Monto_Carlos_tree_search import MCTS
+#from Monto_Carlos_tree_search import MCTS
+from mcts_multiprocess import MCTS_multiprocess as MCTS
 from boardTypes import Direction, WallOrientation
 import numpy as np
+import time
 
 HUMAN_PLAYER = 1
 
 BOARD_SIZE = 9
 
-quoridor = Game(BOARD_SIZE, BOARD_SIZE, 20, 2, 50)
+quoridor = Game(BOARD_SIZE, BOARD_SIZE, 20, 2, 200)
 
 args = {
     'C': 1.41,
-    'num_searches': 1000
+    'num_searches': 2600,
+    'depth_limit': 100,
+    'verbose': False,
+    #'num_threads': 8
+    'random_c': 0.9
 }
 
 mcts = MCTS(quoridor, args)
@@ -20,6 +26,8 @@ while not quoridor.game_over():
     quoridor.display_board()
     current_player = quoridor.get_current_player()
     print(f"Current player: {current_player.playerID.value}, Walls remaining: {current_player.walls}, Turn: {quoridor.turn_count}")
+    print("Player1 has", quoridor.shortest_path_to_win(quoridor.board.players[0]), "moves to win")
+    print("Player2 has", quoridor.shortest_path_to_win(quoridor.board.players[1]), "moves to win")
 
     if current_player.playerID.value == str(HUMAN_PLAYER):
         # Human's turn
@@ -33,7 +41,11 @@ while not quoridor.game_over():
             'jump_up': Direction.JUMP_UP, 'ju': Direction.JUMP_UP,
             'jump_down': Direction.JUMP_DOWN, 'jd': Direction.JUMP_DOWN,
             'jump_left': Direction.JUMP_LEFT, 'jl': Direction.JUMP_LEFT,
-            'jump_right': Direction.JUMP_RIGHT, 'jr': Direction.JUMP_RIGHT
+            'jump_right': Direction.JUMP_RIGHT, 'jr': Direction.JUMP_RIGHT,
+            'jump_up_left': Direction.JUMP_UP_LEFT, 'jlu': Direction.JUMP_UP_LEFT,
+            'jump_up_right': Direction.JUMP_UP_RIGHT, 'jru': Direction.JUMP_UP_RIGHT,
+            'jump_down_left': Direction.JUMP_DOWN_LEFT, 'jld': Direction.JUMP_DOWN_LEFT,
+            'jump_down_right': Direction.JUMP_DOWN_RIGHT, 'jrd': Direction.JUMP_DOWN_RIGHT
         }
         
         # Basic pawn move
@@ -69,16 +81,21 @@ while not quoridor.game_over():
             continue
 
     else:
+        # timer 
+        start_time = time.time()
+        # AI's turn
+
         neutral_state = quoridor.change_perspective()
-        rotate = quoridor.change_perspective()
-        mcts_prob = mcts.search(neutral_state)
-        action = rotate.int_to_player_action(np.argmax(mcts_prob))
-        print(action)
-        print(np.argmax(mcts_prob))
-        #action = quoridor.change_perspectiv_for_action(action)
-        #print(action)
+        action_probs = mcts.search(neutral_state)
+        action_index = np.argmax(action_probs)
+        action = quoridor.int_to_player_action(action_index)
+
+        action = quoridor.change_perspectiv_for_action(action)
 
         quoridor.player_action(action)
+
+        end_time = time.time()
+        print("It took", end_time - start_time, "seconds")
 
     
     quoridor.next_turn()

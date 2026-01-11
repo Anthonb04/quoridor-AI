@@ -5,6 +5,7 @@ Compatible with your game implementation.
 import random
 from boardTypes import Direction, WallOrientation, Symbol
 from Monto_Carlos_tree_search import MCTS
+from mcts_multiprocess import MCTS_multiprocess
 import numpy as np
 import sys
 import time
@@ -31,6 +32,30 @@ class MCTSAgent(BaselineAgent):
     def __init__(self, game, args):
         super().__init__("MCTS")
         self.mcts = MCTS(game, args)
+
+    def select_action(self, game_instance):
+        """Select action using MCTS"""
+        neutral_state = game_instance.change_perspective()
+        action_probs = self.mcts.search(neutral_state)
+        action_index = np.argmax(action_probs)
+        action = game_instance.int_to_player_action(action_index)
+
+        action = game_instance.change_perspectiv_for_action(action)
+
+        if isinstance(action, Direction):
+            return ('move', action)
+        elif isinstance(action, tuple) and len(action) == 3:
+            orientation, x, y = action
+            return ('wall', x, y, orientation)
+        return None
+    
+class MCTS_multiprocessAgent(BaselineAgent):
+    """
+    Agent that uses Monte Carlo Tree Search to select actions.
+    """
+    def __init__(self, game, args):
+        super().__init__("MCTS_multiprocess")
+        self.mcts = MCTS_multiprocess(game, args)
 
     def select_action(self, game_instance):
         """Select action using MCTS"""
@@ -211,6 +236,47 @@ class RandomAgent(BaselineAgent):
             return None
         
         return random.choice(all_actions)
+    
+class TryToBeSmartAgent(BaselineAgent):
+    """Agent tries to play smart"""
+    def __init__(self):
+        super().__init__("TryToBeSmart")
+
+    def select_action(self, game_instance):
+        cloned_game = game_instance.clone()
+        player = cloned_game.get_current_player()
+        opponent_idx = (cloned_game.currentPlayerIndex + 1) % 2
+        opponent = cloned_game.board.players[opponent_idx]
+
+        player_dist = cloned_game.shortest_path_to_win(player)
+        opponent_dist = cloned_game.shortest_path_to_win(opponent)
+
+        if (opponent_dist - player_dist > 2 or player.walls > 3 and opponent_dist < 3) and player.walls > 0:
+            array_of_moves = cloned_game.all_valid_optimal_wall_placements()
+            if len(array_of_moves) > 0:
+                max_dist = -1
+                moves = []
+                for move in array_of_moves:
+                    if move[0] > max_dist:
+                        max_dist = move[0]
+                        moves = [move[1]]
+                    elif move[0] == max_dist:
+                        moves.append(move[1])
+                
+                if len(moves) > 0:
+                    move = random.choice(moves)
+                    return ["wall"] + [move[1], move[2],move[0]]
+                
+        if player_dist - opponent_dist > 2 and player.walls > 0:
+            array_of_moves = cloned_game.all_valid_stop_opponent_longer_dist()
+            if len(array_of_moves) > 0:
+                move = list(min(array_of_moves, key=lambda x: x[0])[1])
+                return ["wall"] + [move[1], move[2],move[0]]
+            
+        return ["move", random.choice(cloned_game.shortest_path_to_win_next_move_array(player))]
+            
+        
+        
 
 
 def play_match(agent1, agent2, game_instance, verbose=False, display_Board=False):
@@ -234,13 +300,14 @@ def play_match(agent1, agent2, game_instance, verbose=False, display_Board=False
     }
 
     is_first_display = True
-    
+    BOARD_HEIGHT = 22 # IMPORTANT: Adjust this to the actual number of lines your display_board() prints!
+
     while not game_instance.game_over() and move_count < max_moves:
         current_player = game_instance.get_current_player()
         agent = player_agents[current_player.playerID]
 
         if display_Board:
-            BOARD_HEIGHT = 22 # IMPORTANT: Adjust this to the actual number of lines your display_board() prints!
+            
 
             if not is_first_display:
                 # If it's not the first display, move the cursor up to overwrite the old board
@@ -249,8 +316,8 @@ def play_match(agent1, agent2, game_instance, verbose=False, display_Board=False
                 
             
             # Display the board
-            print("Player1:", player_agents[Symbol.PLAYER_1].name)
-            print("Player2:", player_agents[Symbol.PLAYER_2].name)
+            print("Player1:", player_agents[Symbol.PLAYER_1].name + ',', "Nr walls:", game_instance.board.players[0].walls, "st ")
+            print("Player2:", player_agents[Symbol.PLAYER_2].name + ',', "Nr walls:", game_instance.board.players[1].walls, "st ")
             print("Turn:", game_instance.turn_count)
             game_instance.display_board()
             
@@ -259,8 +326,9 @@ def play_match(agent1, agent2, game_instance, verbose=False, display_Board=False
 
             # After the first display, set the flag to false for subsequent updates
             is_first_display = False
-            if agent.name != "MCTS":
+            if agent.name != "MCTS" or agent.name != "MCTS_multiprocess":
                 time.sleep(1)
+
         
         # Get action from agent
         action = agent.select_action(game_instance)
@@ -269,7 +337,7 @@ def play_match(agent1, agent2, game_instance, verbose=False, display_Board=False
             if verbose:
                 print(f"Agent {agent.name} returned no action")
             break
-        
+
         # Execute action
         action_type = action[0]
         if action_type == 'move':
@@ -293,7 +361,18 @@ def play_match(agent1, agent2, game_instance, verbose=False, display_Board=False
                 print(f"P{p.playerID.value}={dist} ", end="")
             print()
     
-    winner = game_instance.get_winner()
+    winner = game_instance.get_winner(verbose or display_Board)
+    if display_Board:
+        sys.stdout.write(f'\033[{BOARD_HEIGHT}F')
+                    
+                
+        # Display the board
+        print("Player1:", player_agents[Symbol.PLAYER_1].name)
+        print("Player2:", player_agents[Symbol.PLAYER_2].name)
+        print("Turn:", game_instance.turn_count)
+        game_instance.display_board()
+
+
     if winner is None:
         return 0  # Draw
     
@@ -320,10 +399,11 @@ def benchmark_against_baselines(your_agent, num_games=20, board_size=9, verbose=
     from game import Game  # Import your game class
     
     baselines = [
-        RandomAgent(),
+        #RandomAgent(),
         ShortestPathAgent(),
         ShortestPathWithBlockingAgent(wall_probability=0.2),
         ShortestPathWithBlockingAgent(wall_probability=0.4),
+        TryToBeSmartAgent(),
     ]
     
     results = {}
@@ -389,24 +469,41 @@ if __name__ == "__main__":
     
     # MCTS Agent setup
     game = Game(BOARD_SIZE, BOARD_SIZE, 20, 2, max_turns=100)
-    args = {
+    args1 = {
         'C': 1.41,
-        'num_searches': 1000
+        'num_searches': 1,
+        'depth_limit': 50,
+        'verbose': True,
+        #'num_threads': 8
+        'random_c': 0.9
     }
-    mcts_agent = MCTSAgent(game, args)
+    args2 = {
+        'C': 1.41,
+        'num_searches': 1,
+        'depth_limit': 50,
+        'verbose': False,
+        #'num_threads': 8
+        'random_c': 0.9
+    }
+    #mcts_agent = MCTSAgent(game, args)
 
     # Play test games
-    print("=" * 60)
-    print("MCTS vs Random (5 games):")
-    print("=" * 60)
-    for i in range(5):
+    print("=" * 81)
+    print("mcts multiprocess_agent vs multiprocess_agent (10 games) where num_searches is increased by 200 each time:")
+    print("=" * 81)
+    for i in range(10):
+        print("multiprocess_agent1, Num_searches:", args2["num_searches"])
+        print("multiprocess_agent2, Num_searches:", args1["num_searches"])
+        mcts_multiprocess_agent1 = MCTS_multiprocessAgent(game, args1)
+        mcts_multiprocess_agent2 = MCTS_multiprocessAgent(game, args2)
         game_instance = Game(BOARD_SIZE, BOARD_SIZE, 20, 2, max_turns=100)
-        result = play_match(mcts_agent, RandomAgent(), game_instance, verbose=False, display_Board=True)
-        winner = "MCTS" if result == 1 else "Random" if result == -1 else "Draw"
+        result = play_match(mcts_multiprocess_agent1, mcts_multiprocess_agent2, game_instance, verbose=False, display_Board=True)
+        winner = "mcts multiprocess_agent1" if result == 1 else "multiprocess_agent2" if result == -1 else "Draw"
         print(f"  Game {i+1}: {winner} wins")
+        args2["num_searches"] += 200
     
     print("\n" + "=" * 60)
     print("Full benchmark: MCTS agent vs all baselines")
     print("=" * 60)
-    benchmark_against_baselines(mcts_agent, num_games=10, board_size=BOARD_SIZE)
+    benchmark_against_baselines(MCTS_multiprocessAgent(game, args2), num_games=10, board_size=BOARD_SIZE)
 

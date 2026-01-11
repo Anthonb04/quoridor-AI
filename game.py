@@ -1,7 +1,9 @@
 from collections import deque
+import heapq
 from board import Board
 from boardTypes import Symbol, Direction, WallOrientation
 from player import Player
+import random
 
 BOARD_SIZE = 9
 
@@ -34,13 +36,17 @@ class Game:
     def player_action(self, action):
         if isinstance(action, Direction):
             if not self.move_player(action):
-                print("Invalid Action")
-                self.print_valid_moves()
+                print("Invalid Action", action)
+                self.display_board()
+                raise RuntimeError("Invalid Action")
+                #self.print_valid_moves()
         elif isinstance(action, tuple) and len(action) == 3:
             orientation, x, y = action
             if not self.place_wall(x, y, orientation):
-                print("Invalid Action")
-                self.print_all_valid_walls_placement()
+                print("Invalid Action", action)
+                self.display_board()
+                raise RuntimeError("Invalid Action")
+                #self.print_all_valid_walls_placement()
 
         else:
             print("Shouldn't happen")
@@ -68,8 +74,8 @@ class Game:
                 return Direction(action.value - 1 if action.value % 2 == 0 else action.value + 1)
             elif isinstance(action, tuple) and len(action) == 3:
                 orientation, x, y = action
-                x = self.board.width - x - 1
-                y = self.board.height - y -1
+                x = self.board.width - x - 2
+                y = self.board.height - y - 2
                 return (orientation, x, y)
             else:
                 print("Invalid action")
@@ -97,173 +103,364 @@ class Game:
         the player can not jump over the wall. The player will have to choose another jump direction.
         This will have to check if their is no wall in the way and if the player can jump over the other player.
         """
-        player = self.get_current_player()
-        if direction == Direction.UP:
-            # Check if there is a wall above and no player in the way
-            if player.y > 0 and self.board.horizontalWalls[player.y - 1][player.x] == 0 and \
-               not any(p.x == player.x and p.y == player.y - 1 for p in self.board.players):
-                player.y -= 1
-                return True
-        elif direction == Direction.DOWN:
-            # Check if there is a wall below and no player in the way
-            if player.y < self.board.height - 1 and self.board.horizontalWalls[player.y][player.x] == 0 and \
-               not any(p.x == player.x and p.y == player.y + 1 for p in self.board.players):
-                player.y += 1
-                return True
-        elif direction == Direction.LEFT:
-            # Check if there is a wall to the left and no player in the way
-            if player.x > 0 and self.board.verticalWalls[player.y][player.x - 1] == 0 and \
-               not any(p.x == player.x - 1 and p.y == player.y for p in self.board.players):
-                player.x -= 1
-                return True
-        elif direction == Direction.RIGHT:
-            # Check if there is a wall to the right and no player in the way
-            if player.x < self.board.width - 1 and self.board.verticalWalls[player.y][player.x] == 0 and \
-               not any(p.x == player.x + 1 and p.y == player.y for p in self.board.players):
-                player.x += 1
-                return True
-        elif direction == Direction.JUMP_UP:
-            # Check if there is a player above and no wall in the way is only valid if the player can jump over the other player,
-            # but it cant jump over a wall or another player.
-            if player.y > 1 and self.board.horizontalWalls[player.y - 1][player.x] == 0 and \
-               any(p.x == player.x and p.y == player.y - 1 for p in self.board.players) and \
-               not any(self.board.horizontalWalls[player.y - 2][player.x] == 1 or \
-                       (p.x == player.x and p.y == player.y - 2) for p in self.board.players):
-                player.y -= 2
-                return True
-        elif direction == Direction.JUMP_DOWN:
-            # Check if there is a player below and no wall in the way
-            if player.y < self.board.height - 2 and self.board.horizontalWalls[player.y][player.x] == 0 and \
-               any(p.x == player.x and p.y == player.y + 1 for p in self.board.players) and \
-               not any(self.board.horizontalWalls[player.y + 1][player.x] == 1 or \
-                       (p.x == player.x and p.y == player.y + 2) for p in self.board.players):
-                player.y += 2
-                return True
-        elif direction == Direction.JUMP_LEFT:
-            # Check if there is a player to the left and no wall in the way
-            if player.x > 1 and self.board.verticalWalls[player.y][player.x - 1] == 0 and \
-               any(p.x == player.x - 1 and p.y == player.y for p in self.board.players) and \
-               not any(self.board.verticalWalls[player.y][player.x - 2] == 1 or \
-                       (p.x == player.x - 2 and p.y == player.y) for p in self.board.players):
-                player.x -= 2
-                return True
-        elif direction == Direction.JUMP_RIGHT:
-            # Check if there is a player to the right and no wall in the way
-            if player.x < self.board.width - 2 and self.board.verticalWalls[player.y][player.x] == 0 and \
-               any(p.x == player.x + 1 and p.y == player.y for p in self.board.players) and \
-               not any(self.board.verticalWalls[player.y][player.x + 1] == 1 or \
-                       (p.x == player.x + 2 and p.y == player.y) for p in self.board.players):
-                player.x += 2
-                return True
-        elif direction == Direction.JUMP_UP_LEFT:
-            # Check if there is a player above and to the left and no wall in the way. It has to be a wall behind the player 
-            # we jump over.
-            # Case 1: Jump over player above, then move left
-            # Requires a wall behind the player at (x, y-1)
-            if player.x == 0:
-                return False
+        try:
+            player = self.get_current_player()
+            if direction == Direction.UP:
+                # Check if there is a wall above and no player in the way
+                if player.y > 0 and self.board.horizontalWalls[player.y - 1][player.x] == 0 and \
+                not any(p.x == player.x and p.y == player.y - 1 for p in self.board.players):
+                    player.y -= 1
+                    return True
+            elif direction == Direction.DOWN:
+                # Check if there is a wall below and no player in the way
+                if player.y < self.board.height - 1 and self.board.horizontalWalls[player.y][player.x] == 0 and \
+                not any(p.x == player.x and p.y == player.y + 1 for p in self.board.players):
+                    player.y += 1
+                    return True
+            elif direction == Direction.LEFT:
+                # Check if there is a wall to the left and no player in the way
+                if player.x > 0 and self.board.verticalWalls[player.y][player.x - 1] == 0 and \
+                not any(p.x == player.x - 1 and p.y == player.y for p in self.board.players):
+                    player.x -= 1
+                    return True
+            elif direction == Direction.RIGHT:
+                # Check if there is a wall to the right and no player in the way
+                if player.x < self.board.width - 1 and self.board.verticalWalls[player.y][player.x] == 0 and \
+                not any(p.x == player.x + 1 and p.y == player.y for p in self.board.players):
+                    player.x += 1
+                    return True
+            elif direction == Direction.JUMP_UP:
+                # Check if there is a player above and no wall in the way is only valid if the player can jump over the other player,
+                # but it cant jump over a wall or another player.
+                if player.y > 1 and self.board.horizontalWalls[player.y - 1][player.x] == 0 and \
+                any(p.x == player.x and p.y == player.y - 1 for p in self.board.players) and \
+                not any(self.board.horizontalWalls[player.y - 2][player.x] >= 1 or \
+                        (p.x == player.x and p.y == player.y - 2) for p in self.board.players):
+                    player.y -= 2
+                    return True
+            elif direction == Direction.JUMP_DOWN:
+                # Check if there is a player below and no wall in the way
+                if player.y < self.board.height - 2 and self.board.horizontalWalls[player.y][player.x] == 0 and \
+                any(p.x == player.x and p.y == player.y + 1 for p in self.board.players) and \
+                not any(self.board.horizontalWalls[player.y + 1][player.x] >= 1 or \
+                        (p.x == player.x and p.y == player.y + 2) for p in self.board.players):
+                    player.y += 2
+                    return True
+            elif direction == Direction.JUMP_LEFT:
+                # Check if there is a player to the left and no wall in the way
+                if player.x > 1 and self.board.verticalWalls[player.y][player.x - 1] == 0 and \
+                any(p.x == player.x - 1 and p.y == player.y for p in self.board.players) and \
+                not any(self.board.verticalWalls[player.y][player.x - 2] >= 1 or \
+                        (p.x == player.x - 2 and p.y == player.y) for p in self.board.players):
+                    player.x -= 2
+                    return True
+            elif direction == Direction.JUMP_RIGHT:
+                # Check if there is a player to the right and no wall in the way
+                if player.x < self.board.width - 2 and self.board.verticalWalls[player.y][player.x] == 0 and \
+                any(p.x == player.x + 1 and p.y == player.y for p in self.board.players) and \
+                not any(self.board.verticalWalls[player.y][player.x + 1] >= 1 or \
+                        (p.x == player.x + 2 and p.y == player.y) for p in self.board.players):
+                    player.x += 2
+                    return True
+            elif direction == Direction.JUMP_UP_LEFT:
+                # Check if there is a player above and to the left and no wall in the way. It has to be a wall behind the player 
+                # we jump over.
+                # Case 1: Jump over player above, then move left
+                # Requires a wall behind the player at (x, y-1)
+                if player.x == 0 or player.y == 0:
+                    return False
 
 
-            jump_over_up = (player.y > 1 and
-                            any(p.x == player.x and p.y == player.y - 1 for p in self.board.players) and
-                            self.board.horizontalWalls[player.y - 2][player.x] == 1 and # Wall behind jumped player
-                            self.board.horizontalWalls[player.y - 1][player.x] == 0 and # No wall between current and jumped player
-                            self.board.verticalWalls[player.y - 1][player.x - 1] == 0 and # No wall to the left of destination
-                            not any(p.x == player.x - 1 and p.y == player.y - 1 for p in self.board.players))
+                jump_over_up = (player.y >= 1 and
+                                any(p.x == player.x and p.y == player.y - 1 for p in self.board.players) and
+                                (player.y == 1 or self.board.horizontalWalls[player.y - 2][player.x] >= 1) and # Wall behind jumped player
+                                self.board.horizontalWalls[player.y - 1][player.x] == 0 and # No wall between current and jumped player
+                                self.board.verticalWalls[player.y - 1][player.x - 1] == 0 and # No wall to the left of destination
+                                not any(p.x == player.x - 1 and p.y == player.y - 1 for p in self.board.players))
 
-            # Case 2: Jump over player to the left, then move up
-            # Requires a wall behind the player at (x-1, y)
-            jump_over_left = (player.x >= 1 and
-                              any(p.x == player.x - 1 and p.y == player.y for p in self.board.players) and
-                              (self.board.verticalWalls[player.y][player.x - 2] == 1 or player.x == 1) and # Wall behind jumped player
-                              self.board.verticalWalls[player.y][player.x - 1] == 0 and # No wall between current and jumped player
-                              self.board.horizontalWalls[player.y - 1][player.x - 1] == 0 and # No wall above destination
-                              not any(p.x == player.x - 1 and p.y == player.y - 1 for p in self.board.players))
+                # Case 2: Jump over player to the left, then move up
+                # Requires a wall behind the player at (x-1, y)
+                jump_over_left = (player.x >= 1 and
+                                any(p.x == player.x - 1 and p.y == player.y for p in self.board.players) and
+                                (player.x == 1 or self.board.verticalWalls[player.y][player.x - 2] >= 1) and # Wall behind jumped player
+                                self.board.verticalWalls[player.y][player.x - 1] == 0 and # No wall between current and jumped player
+                                self.board.horizontalWalls[player.y - 1][player.x - 1] == 0 and # No wall above destination
+                                not any(p.x == player.x - 1 and p.y == player.y - 1 for p in self.board.players))
 
-            if player.y > 0 and player.x > 0 and (jump_over_up or jump_over_left):
-                player.y -= 1
-                player.x -= 1
-                return True
-        elif direction == Direction.JUMP_UP_RIGHT:
-            # Check if there is a player above and to the right and no wall in the way. It has to be a wall behind the player 
-            # we jump over.
-            if player.x >= len(self.board.verticalWalls[0]):
-                return False
+                if player.y > 0 and player.x > 0 and (jump_over_up or jump_over_left):
+                    player.y -= 1
+                    player.x -= 1
+                    return True
+            elif direction == Direction.JUMP_UP_RIGHT:
+                # Check if there is a player above and to the right and no wall in the way. It has to be a wall behind the player 
+                # we jump over.
+                if player.x == self.board.width - 1 or player.y == 0:
+                    return False
 
-            jump_over_up = (player.y > 1 and
-                            any(p.x == player.x and p.y == player.y - 1 for p in self.board.players) and
-                            self.board.horizontalWalls[player.y - 2][player.x] == 1 and
-                            self.board.horizontalWalls[player.y - 1][player.x] == 0 and
-                            self.board.verticalWalls[player.y - 1][player.x] == 0 and
-                            not any(p.x == player.x + 1 and p.y == player.y - 1 for p in self.board.players))
+                jump_over_up = (player.y >= 1 and
+                                any(p.x == player.x and p.y == player.y - 1 for p in self.board.players) and
+                                (player.y == 1 or self.board.horizontalWalls[player.y - 2][player.x] >= 1) and
+                                self.board.horizontalWalls[player.y - 1][player.x] == 0 and
+                                self.board.verticalWalls[player.y - 1][player.x] == 0 and
+                                not any(p.x == player.x + 1 and p.y == player.y - 1 for p in self.board.players))
 
-            jump_over_right = (player.x <= self.board.width - 2 and
-                               any(p.x == player.x + 1 and p.y == player.y for p in self.board.players) and
-                               (self.board.verticalWalls[player.y][player.x + 1 if player.x < 7 else 6] == 1 or player.x == self.board.width - 2) and
-                               self.board.verticalWalls[player.y][player.x] == 0 and
-                               self.board.horizontalWalls[player.y - 1][player.x + 1] == 0 and
-                               not any(p.x == player.x + 1 and p.y == player.y - 1 for p in self.board.players))
+                jump_over_right = (player.x <= self.board.width - 2 and
+                                any(p.x == player.x + 1 and p.y == player.y for p in self.board.players) and
+                                (player.x == self.board.width - 2 or self.board.verticalWalls[player.y][player.x + 1 if player.x < 7 else 6] >= 1) and
+                                self.board.verticalWalls[player.y][player.x] == 0 and
+                                self.board.horizontalWalls[player.y - 1][player.x + 1] == 0 and
+                                not any(p.x == player.x + 1 and p.y == player.y - 1 for p in self.board.players))
 
-            if player.y > 0 and player.x < self.board.width - 1 and (jump_over_up or jump_over_right):
-                player.y -= 1
-                player.x += 1
-                return True
-        elif direction == Direction.JUMP_DOWN_LEFT:
-            # Check if there is a player below and to the left and no wall in the way. It has to be a wall behind the player 
-            # we jump over.
-            if player.x == 0:
-                return False
+                if player.y > 0 and player.x < self.board.width - 1 and (jump_over_up or jump_over_right):
+                    player.y -= 1
+                    player.x += 1
+                    return True
+            elif direction == Direction.JUMP_DOWN_LEFT:
+                # Check if there is a player below and to the left and no wall in the way. It has to be a wall behind the player 
+                # we jump over.
+                if player.x == 0 or player.y == self.board.height - 1:
+                    return False
 
-            jump_over_down = (player.y < self.board.height - 2 and
-                              any(p.x == player.x and p.y == player.y + 1 for p in self.board.players) and
-                              self.board.horizontalWalls[player.y + 1][player.x] == 1 and
-                              self.board.horizontalWalls[player.y][player.x] == 0 and
-                              self.board.verticalWalls[player.y + 1][player.x - 1] == 0 and
-                              not any(p.x == player.x - 1 and p.y == player.y + 1 for p in self.board.players))
+                jump_over_down = (player.y <= self.board.height - 2 and
+                                any(p.x == player.x and p.y == player.y + 1 for p in self.board.players) and
+                                (player.y == self.board.height - 2 or self.board.horizontalWalls[player.y + 1][player.x] >= 1 )and
+                                self.board.horizontalWalls[player.y][player.x] == 0 and
+                                self.board.verticalWalls[player.y + 1][player.x - 1] == 0 and
+                                not any(p.x == player.x - 1 and p.y == player.y + 1 for p in self.board.players))
 
-            jump_over_left = (player.x > 1 and
-                              any(p.x == player.x - 1 and p.y == player.y for p in self.board.players) and
-                              (self.board.verticalWalls[player.y][player.x - 2] == 1 or player.x == 1) and
-                              self.board.verticalWalls[player.y][player.x - 1] == 0 and
-                              self.board.horizontalWalls[player.y][player.x - 1] == 0 and
-                              not any(p.x == player.x - 1 and p.y == player.y + 1 for p in self.board.players))
+                jump_over_left = (player.x >= 1 and
+                                any(p.x == player.x - 1 and p.y == player.y for p in self.board.players) and
+                                (player.x == 1 or self.board.verticalWalls[player.y][player.x - 2] >= 1) and
+                                self.board.verticalWalls[player.y][player.x - 1] == 0 and
+                                self.board.horizontalWalls[player.y][player.x - 1] == 0 and
+                                not any(p.x == player.x - 1 and p.y == player.y + 1 for p in self.board.players))
 
-            if player.y < self.board.height - 1 and player.x > 0 and (jump_over_down or jump_over_left):
-                player.y += 1
-                player.x -= 1
-                return True
-        elif direction == Direction.JUMP_DOWN_RIGHT:
-            # Check if there is a player below and to the right and no wall in the way. It has to be a wall behind the player 
-            # we jump over.
-            if player.x >= len(self.board.verticalWalls[0]):
-                return False
+                if player.y < self.board.height - 1 and player.x > 0 and (jump_over_down or jump_over_left):
+                    player.y += 1
+                    player.x -= 1
+                    return True
+            elif direction == Direction.JUMP_DOWN_RIGHT:
+                # Check if there is a player below and to the right and no wall in the way. It has to be a wall behind the player 
+                # we jump over.
+                if player.x == self.board.width - 1 or player.y == self.board.height - 1:
+                    return False
 
-            jump_over_down = (player.y < self.board.height - 2 and
-                              any(p.x == player.x and p.y == player.y + 1 for p in self.board.players) and
-                              self.board.horizontalWalls[player.y + 1][player.x] == 1 and
-                              self.board.horizontalWalls[player.y][player.x] == 0 and
-                              self.board.verticalWalls[player.y + 1][player.x] == 0 and
-                              not any(p.x == player.x + 1 and p.y == player.y + 1 for p in self.board.players))
+                jump_over_down = (player.y <= self.board.height - 2 and
+                                any(p.x == player.x and p.y == player.y + 1 for p in self.board.players) and
+                                (player.y == self.board.height - 2 or self.board.horizontalWalls[player.y + 1][player.x] >= 1) and
+                                self.board.horizontalWalls[player.y][player.x] == 0 and
+                                self.board.verticalWalls[player.y + 1][player.x] == 0 and
+                                not any(p.x == player.x + 1 and p.y == player.y + 1 for p in self.board.players))
 
-            jump_over_right = (player.x < self.board.width - 2 and
-                               any(p.x == player.x + 1 and p.y == player.y for p in self.board.players) and
-                               (self.board.verticalWalls[player.y][player.x + 1] == 1 or player.x == self.board.width - 2) and
-                               self.board.verticalWalls[player.y][player.x] == 0 and
-                               self.board.horizontalWalls[player.y][player.x + 1] == 0 and
-                               not any(p.x == player.x + 1 and p.y == player.y + 1 for p in self.board.players))
+                jump_over_right = (player.x < self.board.width - 1 and
+                                any(p.x == player.x + 1 and p.y == player.y for p in self.board.players) and
+                                (player.x == self.board.width - 2 or self.board.verticalWalls[player.y][player.x + 1] >= 1) and
+                                self.board.verticalWalls[player.y][player.x] == 0 and
+                                self.board.horizontalWalls[player.y][player.x + 1] == 0 and
+                                not any(p.x == player.x + 1 and p.y == player.y + 1 for p in self.board.players))
 
-            if player.y < self.board.height - 1 and player.x < self.board.width - 1 and (jump_over_down or jump_over_right):
-                player.y += 1
-                player.x += 1
-                return True
-            
-        return False
+                if player.y < self.board.height - 1 and player.x < self.board.width - 1 and (jump_over_down or jump_over_right):
+                    player.y += 1
+                    player.x += 1
+                    return True
+                
+            return False
+        except Exception as e:
+            print(e)
+            print(self.get_current_player())
+            self.display_board()
+            raise e
+
         
     def get_valid_moves(self):
         """
         Returns all valid wallplacements and valid player moves on the board
         """
         return self.valid_moves() + self.all_valid_walls_placement()
+    
+    def get_moves_for_MCTS_old(self, random_C : float):
+        """
+        This function is for MCTS to make the number of moves smaller and less random. To make the game shorter.
+        It will give more optimal moves. However with random_C we can force the agent to ...
+        
+        :param self: Description
+        :param random_C: Is a constant used to decide to return all moves
+        :type random_C: float
+        """
+
+        random_value = random.random()
+        if random_C >= 1:
+            random_C = 1
+            chance_all_optimal_moves = 0
+            split_chance_other = 0
+        else:
+            rest_chance = 1 - random_C
+            chance_all_optimal_moves = rest_chance * 0.82
+            split_chance_other = (1 - random_C - chance_all_optimal_moves) / 2
+
+
+        # Returns only moves that follow the shortest path.
+        if random_value < split_chance_other:
+            array_of_moves = self.shortest_path_to_win_next_move_array(self.get_current_player())
+            if len(array_of_moves) > 0:
+                return array_of_moves
+            else:
+                print(self.get_current_player())
+                print(self.shortest_path_to_win(self.get_current_player()))
+                self.print_valid_moves()
+                self.display_board()
+                raise RuntimeError("Logic error in function(get_moves_for_MCTS): Shouldn't be possible! We are at the goal")
+
+        # Returns the optimal wall placement at this turn to make the opponent shortest path so long as possible.
+        elif self.get_current_player().walls > 0 and random_value < split_chance_other*2:
+            array_of_moves = self.all_valid_optimal_wall_placements()
+            if random.random() < 0.7:
+                if len(array_of_moves) > 0:
+                    return [i[1] for i in array_of_moves]
+            else:
+                max_dist = -1
+                moves = []
+                for move in array_of_moves:
+                    if move[0] > max_dist:
+                        max_dist = move[0]
+                        moves = [move[1]]
+                    elif move[0] == max_dist:
+                        moves.append(move[1])
+                
+                if len(moves) > 0:
+                    return moves
+            
+        # Return optimal move this turn to stop a possible block
+        elif self.get_current_player().walls > 0 and random_value < split_chance_other*3:
+            array_of_moves = self.all_valid_stop_opponent_longer_dist()
+            if len(array_of_moves) > 0:
+                return [i[1] for i in array_of_moves]
+
+        # Return combined (moves follow the shortest path) + (optimal wall placement all) + (optimal wall placement to stop possible block)
+        elif self.get_current_player().walls > 0 and random_value < chance_all_optimal_moves:
+            array_of_moves = self.shortest_path_to_win_next_move_array(self.get_current_player())
+            if len(array_of_moves) > 0:
+                return array_of_moves + [i[1] for i in self.all_valid_optimal_wall_placements()] #+ [i[1] for i in self.all_valid_stop_opponent_longer_dist()]
+            else:
+                print(self.get_current_player())
+                print(self.shortest_path_to_win(self.get_current_player()))
+                self.print_valid_moves()
+                self.display_board()
+                raise RuntimeError("Logic error in function(get_moves_for_MCTS): Shouldn't be possible! We are at the goal")
+            
+        
+        return self.get_valid_moves()
+
+        
+    def get_moves_for_MCTS_old_not_done(self, random_C : float):
+        """
+        This function is for MCTS to make the number of moves smaller and less random. To make the game shorter.
+        It will give more optimal moves. However with random_C we can force the agent to ...
+        
+        :param self: Description
+        :param random_C: Is a constant used to decide to return all moves
+        :type random_C: float
+        """
+
+        random_value = random.random()
+        if random_C >= 1:
+            random_C = 1
+            chance_all_optimal_moves = 0
+            rest_chance = 0
+        else:
+            rest_chance = 1 - random_C
+
+        opponent_idx = (self.currentPlayerIndex + 1) % 2
+        opponent = self.board.players[opponent_idx]
+        opponent_dist = self.shortest_path_to_win(opponent)
+        player_dist = self.shortest_path_to_win(self.get_current_player())
+        if ((player_dist - opponent_dist < 4 and random_value < random_C) or random_value < rest_chance/2) and self.get_current_player().walls > 0:
+            if random.random() < 0.2:
+                array_of_moves = self.all_valid_optimal_wall_placements()
+                if random.random() < 0.7:
+                    if len(array_of_moves) > 0:
+                        return [i[1] for i in array_of_moves]
+                else:
+                    max_dist = -1
+                    moves = []
+                    for move in array_of_moves:
+                        if move[0] > max_dist:
+                            max_dist = move[0]
+                            moves = [move[1]]
+                        elif move[0] == max_dist:
+                            moves.append(move[1])
+                
+                    if len(moves) > 0:
+                        return moves
+            
+            return self.all_valid_walls_placement()
+        
+        if random_value < random_C + rest_chance/2:
+            array_of_moves = self.shortest_path_to_win_next_move_array(self.get_current_player())
+            if len(array_of_moves) > 0:
+                return array_of_moves
+            else:
+                print(self.get_current_player())
+                print(self.shortest_path_to_win(self.get_current_player()))
+                self.print_valid_moves()
+                self.display_board()
+                raise RuntimeError("Logic error in function(get_moves_for_MCTS): Shouldn't be possible! We are at the goal")
+            
+        return self.valid_moves()
+
+                    
+    def for_fully_expanded_MCTS(self):
+        if random.random() < 0.8:
+            return self.get_valid_moves()
+        elif random.random() < 0.1:
+            return self.shortest_path_to_win_next_move_array(self.get_current_player()) + [x[1] for x in self.all_valid_stop_opponent_longer_dist()]
+        else:
+            return self.shortest_path_to_win_next_move_array(self.get_current_player()) + [x[1] for x in self.all_valid_optimal_wall_placements()]
+
+            
+        
+    def get_moves_for_MCTS(self, random_C : float):
+        """
+        This function is for MCTS to make the number of moves smaller and less random. To make the game shorter.
+        It will give more optimal moves. However with random_C we can force the agent to ...
+        
+        :param self: Description
+        :param random_C: Is a constant used to decide to return all moves
+        :type random_C: float
+        """
+
+        random_value = random.random()
+        if random_C >= 1:
+            random_C = 1
+            rest_chance = 0
+        else:
+            rest_chance = 1 - random_C
+
+        if random_value < random_C:
+            array_of_moves = self.shortest_path_to_win_next_move_array(self.get_current_player())
+            if len(array_of_moves) > 0:
+                return array_of_moves
+            else:
+                print(self.get_current_player())
+                print(self.shortest_path_to_win(self.get_current_player()))
+                self.print_valid_moves()
+                self.display_board()
+                raise RuntimeError("Logic error in function(get_moves_for_MCTS): Shouldn't be possible! We are at the goal")
+        elif self.get_current_player().walls > 0 and random_value < random_C + rest_chance/2:
+            if random.random() < 0.5:
+                array_of_moves = self.all_valid_optimal_wall_placements()
+                if len(array_of_moves) > 0:
+                    return [i[1] for i in array_of_moves]
+            elif random.random() < 0.05:
+                array_of_moves = self.all_valid_optimal_wall_placements()
+                if len(array_of_moves) > 0:
+                    return [i[1] for i in array_of_moves]
+            
+            return self.all_valid_walls_placement()
+        else:
+            return self.valid_moves()
+    
+
 
     def valid_moves(self):
         """
@@ -345,15 +542,20 @@ class Game:
                 else:
                     row += f' {Symbol.EMPTY.value} '
                 if x < self.board.width - 1:
-                    wall = Symbol.WALL.value if self.board.verticalWalls[y][x] == 1 else '|'
+                    wall = Symbol.WALL.value if self.board.verticalWalls[y][x] >= 1 else '|'
                     row += wall
             print(row)
             if y < self.board.height - 1:
                 horizontal_row = '   '
                 for x in range(self.board.width):
-                    horizontal_row += Symbol.WALL.value*3 if self.board.horizontalWalls[y][x] == 1 else '---'
+                    horizontal_row += Symbol.WALL.value*3 if self.board.horizontalWalls[y][x] >= 1 else '---'
                     if x < self.board.width - 1:
-                        horizontal_row += '+'
+                        if self.board.verticalWalls[y][x] == 1:
+                            horizontal_row += '#'
+                        elif self.board.horizontalWalls[y][x] == 1:
+                            horizontal_row += '#'
+                        else:
+                            horizontal_row += '+'
                 print(horizontal_row)
 
     def place_wall(self, x, y, orientation : WallOrientation) -> bool:
@@ -370,13 +572,13 @@ class Game:
             if x < 0 or x >= self.board.width - 1 or y < 0 or y >= self.board.height - 1:
                 #print("Wall position out of bounds.")
                 return False
-            if self.board.horizontalWalls[y][x] == 1 or self.board.horizontalWalls[y][x + 1] == 1:
+            if (self.board.horizontalWalls[y][x] >= 1 or self.board.horizontalWalls[y][x + 1] >= 1) or self.board.verticalWalls[y][x] == 1:
                 if __name__ == "__main__":
                     print("Wall already exists at this position.")
                 #print("Wall already exists at this position.")
                 return False
             self.board.horizontalWalls[y][x] = 1
-            self.board.horizontalWalls[y][x + 1] = 1
+            self.board.horizontalWalls[y][x + 1] = 2
             if not self.valid_placed_walls():
                 self.board.horizontalWalls[y][x] = 0
                 self.board.horizontalWalls[y][x + 1] = 0
@@ -385,11 +587,11 @@ class Game:
             if x < 0 or x >= self.board.width-1 or y < 0 or y >= self.board.height - 1:
                 #print("Wall position out of bounds.")
                 return False
-            if self.board.verticalWalls[y][x] == 1 or self.board.verticalWalls[y + 1][x] == 1:
+            if (self.board.verticalWalls[y][x] >= 1 or self.board.verticalWalls[y + 1][x] >= 1) or self.board.horizontalWalls[y][x] == 1:
                 #print("Wall already exists at this position.")
                 return False
             self.board.verticalWalls[y][x] = 1
-            self.board.verticalWalls[y + 1][x] = 1
+            self.board.verticalWalls[y + 1][x] = 2
             if not self.valid_placed_walls():
                 self.board.verticalWalls[y][x] = 0
                 self.board.verticalWalls[y + 1][x] = 0
@@ -401,32 +603,173 @@ class Game:
         self.get_current_player().walls -= 1
         return True
     
+    def all_valid_stop_opponent_longer_dist(self) -> list[tuple[int, tuple[WallOrientation, int, int]]]:
+        player = self.get_current_player()
+        opponent_idx = (self.currentPlayerIndex + 1) % self.board.nrPlayers
+        opponent = self.board.players[opponent_idx]
+
+        if player.walls == 0 or opponent.walls == 0:
+            return []
+
+        # --- 1. Calculate opponent's best move against the current player ---
+        # To do this, we need to simulate the game from the opponent's perspective.
+        game_for_opponent = self.clone()
+        game_for_opponent.currentPlayerIndex = opponent_idx
+        
+        # The player for the opponent to block is the current player of the original game.
+        # In the cloned game, the "opponent" is the original player.
+        opponents_best_placements = game_for_opponent.all_valid_optimal_wall_placements()
+        
+        if not opponents_best_placements:
+            # The opponent has no way to extend our path, so there's nothing to block.
+            return []
+        
+        max_dist_opponent_can_inflict = max(p[0] for p in opponents_best_placements)
+
+        # --- 2. Iterate through our valid wall placements to find ones that "nerf" the opponent's move ---
+        list_of_good_wall_placements = []
+        
+        # This approach is more efficient as it only checks valid placements.
+        for orientation, x, y in self.all_valid_walls_placement():
+            
+            # Temporarily place our wall to see its effect
+            if orientation == WallOrientation.HORIZONTAL:
+                self.board.horizontalWalls[y][x] = 1
+                self.board.horizontalWalls[y][x + 1] = 2
+            else: # VERTICAL
+                self.board.verticalWalls[y][x] = 1
+                self.board.verticalWalls[y + 1][x] = 2
+
+            # --- 3. Recalculate opponent's best move against us with our new wall in place ---
+            game_for_opponent_after_my_move = self.clone()
+            game_for_opponent_after_my_move.currentPlayerIndex = opponent_idx
+            
+            new_opponents_best_placements = game_for_opponent_after_my_move.all_valid_optimal_wall_placements()
+
+            if not new_opponents_best_placements:
+                # Our wall prevents the opponent from making any path-extending moves.
+                # This is a great outcome, so the move is good.
+                my_path_len_after_move = self.shortest_path_to_win(player)
+                list_of_good_wall_placements.append((my_path_len_after_move, (orientation, x, y)))
+            else:
+                new_max_dist_opponent_can_inflict = max(p[0] for p in new_opponents_best_placements)
+                if new_max_dist_opponent_can_inflict < max_dist_opponent_can_inflict:
+                    # Our wall placement successfully reduced the effectiveness of the opponent's best blocking move.
+                    list_of_good_wall_placements.append((new_max_dist_opponent_can_inflict, (orientation, x, y)))
+
+            # --- 4. Undo our temporary wall placement ---
+            if orientation == WallOrientation.HORIZONTAL:
+                self.board.horizontalWalls[y][x] = 0
+                self.board.horizontalWalls[y][x + 1] = 0
+            else: # VERTICAL
+                self.board.verticalWalls[y][x] = 0
+                self.board.verticalWalls[y + 1][x] = 0
+
+        return list_of_good_wall_placements
+        
+    
+    def all_valid_optimal_wall_placements(self, opponent: Player | None = None) -> list[tuple[int, tuple[WallOrientation, int, int]]]:
+        """
+        Return a list of all valid wall placements for the current player that makes the shortest path to the goal longer for the opponent.
+        
+        :param self: Description
+        :return: Returns a list of tuples with the distance to the goal and the wall placement.
+        :rtype: list[tuple[int, tuple[WallOrientation, int, int]]]
+        """
+        list_of_valid_walls_longer_path = []
+        if self.get_current_player().walls <= 0:
+            return list_of_valid_walls_longer_path
+
+        if opponent is None:
+            opponent = self.board.players[(self.currentPlayerIndex + 1) % 2]
+
+        opponent_dist_goal = self.shortest_path_to_win(opponent)
+        if opponent_dist_goal == -1:  # Opponent is already blocked, no wall placement can be "more optimal".
+            raise RuntimeError("Logic error in function(all_valid_optimal_wall_placements): Opponent is blocked!")
+
+        # Iterate over all possible top-left corners for wall placements
+        for y in range(self.board.height - 1):
+            for x in range(self.board.width - 1):
+                # --- Try placing a HORIZONTAL wall ---
+                if self.board.horizontalWalls[y][x] == 0 and self.board.horizontalWalls[y][x + 1] == 0 and self.board.verticalWalls[y][x] % 2 == 0:
+                    # Temporarily place the wall
+                    self.board.horizontalWalls[y][x] = 1
+                    self.board.horizontalWalls[y][x + 1] = 2
+
+                    # Check if placement is valid (doesn't block all paths) and get new path lengths
+                    path_lengths = {p.playerID: self.shortest_path_to_win(p) for p in self.board.players}
+
+                    if all(length != -1 for length in path_lengths.values()):
+                        # Placement is valid, check if it's optimal
+                        new_opponent_dist = path_lengths[opponent.playerID]
+                        if new_opponent_dist > opponent_dist_goal:
+                            list_of_valid_walls_longer_path.append(
+                                (new_opponent_dist, (WallOrientation.HORIZONTAL, x, y)))
+
+                    # Undo wall placement for the next iteration
+                    self.board.horizontalWalls[y][x] = 0
+                    self.board.horizontalWalls[y][x + 1] = 0
+
+                # --- Try placing a VERTICAL wall ---
+                if self.board.verticalWalls[y][x] == 0 and self.board.verticalWalls[y + 1][x] == 0 and self.board.horizontalWalls[y][x] % 2 == 0:
+                    # Temporarily place the wall
+                    self.board.verticalWalls[y][x] = 1
+                    self.board.verticalWalls[y + 1][x] = 2
+
+                    # Check if placement is valid and get new path lengths
+                    path_lengths = {p.playerID: self.shortest_path_to_win(p) for p in self.board.players}
+
+                    if all(length != -1 for length in path_lengths.values()):
+                        # Placement is valid, check if it's optimal
+                        new_opponent_dist = path_lengths[opponent.playerID]
+                        if new_opponent_dist > opponent_dist_goal:
+                            list_of_valid_walls_longer_path.append(
+                                (new_opponent_dist, (WallOrientation.VERTICAL, x, y)))
+
+                    # Undo wall placement for the next iteration
+                    self.board.verticalWalls[y][x] = 0
+                    self.board.verticalWalls[y + 1][x] = 0
+
+        return list_of_valid_walls_longer_path
+    
     def all_valid_walls_placement(self):
         """
         Return a list of all valid wall placements for the current player.
+        This optimized version avoids the overhead of the 'place_wall' method
+        by performing checks and state changes manually and iterates more
+        efficiently over possible wall locations.
         """
-        list_of_valid_walls = [] # Should append "HORIZONTAL 1A" if it can be placed their
         if self.get_current_player().walls <= 0:
-            return list_of_valid_walls
+            return []
 
-        original_walls = self.get_current_player().walls
+        list_of_valid_walls = []
+        # Iterate over all possible top-left corners for wall placements
+        for y in range(self.board.height - 1):
+            for x in range(self.board.width - 1):
+                
+                # --- Try placing a HORIZONTAL wall ---
+                # Checks if a wall segment is already occupied.
+                if self.board.horizontalWalls[y][x] == 0 and self.board.horizontalWalls[y][x + 1] == 0 and self.board.verticalWalls[y][x] % 2 == 0:
+                    # NOTE: This does not check for illegal crossing walls as per official Quoridor rules.
+                    # The original place_wall function was also missing this check.
+                    self.board.horizontalWalls[y][x] = 1
+                    self.board.horizontalWalls[y][x + 1] = 2
+                    if self.valid_placed_walls():
+                        list_of_valid_walls.append((WallOrientation.HORIZONTAL, x, y))
+                    self.board.horizontalWalls[y][x] = 0
+                    self.board.horizontalWalls[y][x + 1] = 0
 
-        for x in range(self.board.width):
-            for y in range(self.board.height):
-                for orientation in WallOrientation:
-                    # Try placing the wall on the actual game state
-                    if self.place_wall(x, y, orientation):
-                        list_of_valid_walls.append((orientation, x, y))
-                        # Remove the placed wall to restore state
-                        if orientation == WallOrientation.HORIZONTAL:
-                            self.board.horizontalWalls[y][x] = 0
-                            self.board.horizontalWalls[y][x + 1] = 0
-                        elif orientation == WallOrientation.VERTICAL:
-                            self.board.verticalWalls[y][x] = 0
-                            self.board.verticalWalls[y + 1][x] = 0
-                        # Restore wall count
-                        self.get_current_player().walls = original_walls
-
+                # --- Try placing a VERTICAL wall ---
+                # Checks if a wall segment is already occupied.
+                if self.board.verticalWalls[y][x] == 0 and self.board.verticalWalls[y + 1][x] == 0 and self.board.horizontalWalls[y][x] % 2 == 0:
+                    # NOTE: This does not check for illegal crossing walls as per official Quoridor rules.
+                    self.board.verticalWalls[y][x] = 1
+                    self.board.verticalWalls[y + 1][x] = 2
+                    if self.valid_placed_walls():
+                        list_of_valid_walls.append((WallOrientation.VERTICAL, x, y))
+                    self.board.verticalWalls[y][x] = 0
+                    self.board.verticalWalls[y + 1][x] = 0
+                    
         return list_of_valid_walls
     
     def print_all_valid_walls_placement(self):
@@ -462,51 +805,97 @@ class Game:
         elif player.playerID == Symbol.PLAYER_4:
             return self.shorthest_path_finder(player.x, player.y, self.board.width - 1, False)
         else:
-            return -1
+            print("Invalid player ID")
+            raise RuntimeError("Invalid player ID")
+
         
     def shorthest_path_finder(self, start_x, start_y, target_y_or_x, is_horizontal_target):
         """
-        Helper function for shortest_path_to_win using BFS.
+        Helper function for shortest_path_to_win using A*.
         Finds the shortest path from (start_x, start_y) to any cell in the target row/column.
         Returns the length of the shortest path, or -1 if no path exists.
         """
-        queue = deque([(start_x, start_y, 0)])  # (x, y, distance)
-        visited = set([(start_x, start_y)])
+        def heuristic(x, y):
+            if is_horizontal_target:
+                return abs(target_y_or_x - y)
+            else:
+                return abs(target_y_or_x - x)
 
-        while queue:
-            curr_x, curr_y, dist = queue.popleft()
+        # The priority queue stores tuples of (f_cost, g_cost, x, y)
+        # f_cost is g_cost + heuristic
+        g_cost_start = 0
+        h_cost_start = heuristic(start_x, start_y)
+        f_cost_start = g_cost_start + h_cost_start
+        
+        # heapq implements a min-heap, so the node with the lowest f_cost is always popped
+        priority_queue = [(f_cost_start, g_cost_start, start_x, start_y)]
+        visited = {}
+        visited[(start_x, start_y)] = g_cost_start
 
-            if is_horizontal_target: # Target is a row (y-coordinate)
+        while priority_queue:
+            _, g_cost, curr_x, curr_y = heapq.heappop(priority_queue)
+
+            if g_cost > visited[(curr_x, curr_y)]:
+                continue
+
+            if is_horizontal_target:
                 if curr_y == target_y_or_x:
-                    return dist
-            else: # Target is a column (x-coordinate)
+                    return g_cost
+            else:
                 if curr_x == target_y_or_x:
-                    return dist
+                    return g_cost
 
-            # Explore neighbors (up, down, left, right)
-            # This logic needs to mirror `move_player`'s basic moves, but without player collision checks
-            # and considering walls.
+            # Define potential neighbors
+            neighbors = [
+                (curr_x, curr_y - 1, curr_y > 0 and self.board.horizontalWalls[curr_y - 1][curr_x] == 0),  # Up
+                (curr_x, curr_y + 1, curr_y < self.board.height - 1 and self.board.horizontalWalls[curr_y][curr_x] == 0),  # Down
+                (curr_x - 1, curr_y, curr_x > 0 and self.board.verticalWalls[curr_y][curr_x - 1] == 0),  # Left
+                (curr_x + 1, curr_y, curr_x < self.board.width - 1 and self.board.verticalWalls[curr_y][curr_x] == 0)   # Right
+            ]
 
-            # Up
-            if curr_y < self.board.height:
-                if curr_y > 0 and self.board.horizontalWalls[curr_y - 1][curr_x] == 0 and (curr_x, curr_y - 1) not in visited:
-                    visited.add((curr_x, curr_y - 1))
-                    queue.append((curr_x, curr_y - 1, dist + 1))
-            # Down
-            if curr_y < self.board.height - 1 and self.board.horizontalWalls[curr_y][curr_x] == 0 and (curr_x, curr_y + 1) not in visited:
-                visited.add((curr_x, curr_y + 1))
-                queue.append((curr_x, curr_y + 1, dist + 1))
-            # Left
-            if curr_y < self.board.height - 1:
-                if curr_x > 0 and self.board.verticalWalls[curr_y][curr_x - 1] == 0 and (curr_x - 1, curr_y) not in visited:
-                    visited.add((curr_x - 1, curr_y))
-                    queue.append((curr_x - 1, curr_y, dist + 1))
-            # Right
-            if curr_y < self.board.height - 1:
-                if curr_x < self.board.width - 1 and self.board.verticalWalls[curr_y][curr_x] == 0 and (curr_x + 1, curr_y) not in visited:
-                    visited.add((curr_x + 1, curr_y))
-                    queue.append((curr_x + 1, curr_y, dist + 1))
-        return -1
+            for next_x, next_y, is_valid in neighbors:
+                if is_valid:
+                    new_g_cost = g_cost + 1
+                    
+                    if (next_x, next_y) not in visited or new_g_cost < visited[(next_x, next_y)]:
+                        visited[(next_x, next_y)] = new_g_cost
+                        h_cost = heuristic(next_x, next_y)
+                        f_cost = new_g_cost + h_cost
+                        heapq.heappush(priority_queue, (f_cost, new_g_cost, next_x, next_y))
+
+        return -1 # No path found    
+    
+    def shortest_path_to_win_next_move_array(self, player) -> list[Direction]:
+        """
+        This function return an array of moves that follows the shortest path to the goal.
+        """
+        shortest_path = self.shortest_path_to_win(player)
+        if shortest_path == -1:
+            return []
+        
+        orginal_x = player.x
+        orginal_y = player.y
+        
+        shortest_moves = []
+        shortest_path_lenght = shortest_path
+
+        while len(shortest_moves) == 0:
+            for direction in self.valid_moves():
+                if self.move_player(direction):
+                    new_lenght = self.shortest_path_to_win(player)
+                    if new_lenght == -1:
+                        raise RuntimeError("Logic error in function(shortest_path_to_win_next_move_array): Shouldn't be possible!")
+                    player.x = orginal_x
+                    player.y = orginal_y
+                    if new_lenght < shortest_path_lenght:
+                        shortest_moves.append(direction)
+
+            shortest_path_lenght += 1
+                    
+        
+        player.x = orginal_x
+        player.y = orginal_y
+        return shortest_moves
     
     def shortest_path_to_win_next_move(self, player) -> Direction | None:
         """
@@ -599,7 +988,7 @@ class Game:
     
 
 
-    def get_winner(self):
+    def get_winner(self, verbose = False):
         """
         Determines the winner of the game.
         Returns the winning player object or None if there is no winner yet.
@@ -607,36 +996,63 @@ class Game:
         """
         # Check if a player has reached their goal
         for player in self.board.players:
-            if player.playerID == Symbol.PLAYER_1 and player.y == self.board.height - 1:
+            if (player.playerID == Symbol.PLAYER_1 and (player.y == self.board.height - 1 or 
+            (any(p.x == player.x and p.y == player.y+1 for p in self.board.players) and self.board.horizontalWalls[player.y][player.x] == 0 and player.y == self.board.height - 2))):
                 return player
-            elif player.playerID == Symbol.PLAYER_2 and player.y == 0:
+            elif (player.playerID == Symbol.PLAYER_2 and (player.y == 0 or 
+                  (any(p.x == player.x and p.y == player.y-1 for p in self.board.players) and self.board.horizontalWalls[player.y-1][player.x] == 0 and player.y == 1))):
                 return player
-            elif player.playerID == Symbol.PLAYER_3 and player.x == self.board.width - 1:
+            elif (player.playerID == Symbol.PLAYER_3 and (player.x == self.board.width - 1 or 
+                  (any(p.x == player.x+1 and p.y == player.y for p in self.board.players) and self.board.verticalWalls[player.y][player.x] == 0 and player.x == self.board.width - 2))):
                 return player
-            elif player.playerID == Symbol.PLAYER_4 and player.x == 0:
+            elif (player.playerID == Symbol.PLAYER_4 and (player.x == 0 or 
+                  (any(p.x == player.x-1 and p.y == player.y for p in self.board.players) and self.board.verticalWalls[player.y][player.x-1] == 0 and player.x == 1))):
                 return player
 
         # If no one has won and the turn limit is reached, determine winner by distance
         if self.turn_count >= self.max_turns:
+            if verbose:
+                print("Game ended due to turn limit.")
             shortest_distances = [(self.shortest_path_to_win(p), p) for p in self.board.players]
-            
-            # Filter out players who can't win (path = -1)
-            #valid_distances = [(dist, p) for dist, p in zip(shortest_distances, self.board.players) if dist != -1]
-
-            # if not valid_distances:
-            #     return None # No player has a valid path to the end
 
             # Find the minimum distance among valid players
             min_dist, winner = min(shortest_distances, key=lambda item: item[0])
             return winner
 
         return None # Game is not over
+    
+    def nr_walls_left(self):
+        return sum([player.walls for player in self.board.players])
+    
+    
+    def get_winner_MCTS(self, verbose = False):
+        """
+        get_winner_MCTS is a optimize solution to stop simulation if we can determine who will win if no player has any walls left
+        """
+        nr_walls = self.nr_walls_left()
+        if nr_walls == 0:
+            shortest_distances = [(self.shortest_path_to_win(p), p) for p in self.board.players]
 
+            # Find the minimum distance among valid players
+            _, winner = min(shortest_distances, key=lambda item: item[0])
+            return winner
+
+        elif nr_walls == self.get_current_player().walls:
+            shortest_distances = [(self.shortest_path_to_win(p), p) for p in self.board.players]
+
+            # Find the minimum distance among valid players
+            _, winner = min(shortest_distances, key=lambda item: item[0])
+            if winner == self.get_current_player():
+                return self.get_current_player() 
+        
+
+        return self.get_winner(verbose)
+        
     def game_over(self):
         return self.get_winner() is not None or self.turn_count >= self.max_turns
     
     def get_value_and_terminated(self):
-        winner = self.get_winner()
+        winner = self.get_winner_MCTS()
         if winner == self.get_current_player():
             return 1, True
         elif winner:
@@ -669,12 +1085,6 @@ class Game:
     
 if __name__ == "__main__":
     game = Game(9, 9, 20, 2)
-    game.all_valid_walls_placement()
-    game.print_all_valid_walls_placement()
-
-
-    quit()
-
 
     while True:
 
