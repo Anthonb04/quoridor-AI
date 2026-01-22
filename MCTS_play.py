@@ -5,7 +5,7 @@ from boardTypes import Direction, WallOrientation
 import numpy as np
 import time
 
-HUMAN_PLAYER = 1
+HUMAN_PLAYER = 2
 
 BOARD_SIZE = 9
 
@@ -13,11 +13,11 @@ quoridor = Game(BOARD_SIZE, BOARD_SIZE, 20, 2, 200)
 
 args = {
     'C': 1.41,
-    'num_searches': 2600,
+    'num_searches': 6000,
     'depth_limit': 100,
     'verbose': False,
     #'num_threads': 8
-    'random_c': 0.9
+    'random_c': 0.8
 }
 
 mcts = MCTS(quoridor, args)
@@ -95,7 +95,7 @@ while not quoridor.game_over():
         quoridor.player_action(action)
 
         end_time = time.time()
-        print("It took", end_time - start_time, "seconds")
+        print(f"It took {end_time - start_time :.2f} seconds")
 
     
     quoridor.next_turn()

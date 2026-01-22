@@ -452,7 +452,7 @@ class Game:
                 if len(array_of_moves) > 0:
                     return [i[1] for i in array_of_moves]
             elif random.random() < 0.05:
-                array_of_moves = self.all_valid_optimal_wall_placements()
+                array_of_moves = self.all_valid_stop_opponent_longer_dist()
                 if len(array_of_moves) > 0:
                     return [i[1] for i in array_of_moves]
             

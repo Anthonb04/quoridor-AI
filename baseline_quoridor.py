@@ -471,7 +471,7 @@ if __name__ == "__main__":
     game = Game(BOARD_SIZE, BOARD_SIZE, 20, 2, max_turns=100)
     args1 = {
         'C': 1.41,
-        'num_searches': 1,
+        'num_searches': 2600,
         'depth_limit': 50,
         'verbose': True,
         #'num_threads': 8
@@ -479,7 +479,7 @@ if __name__ == "__main__":
     }
     args2 = {
         'C': 1.41,
-        'num_searches': 1,
+        'num_searches': 2600,
         'depth_limit': 50,
         'verbose': False,
         #'num_threads': 8
