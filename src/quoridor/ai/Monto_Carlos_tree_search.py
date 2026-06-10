@@ -1,6 +1,6 @@
 import numpy as np
 import math
-from boardTypes import Symbol
+from ..boardTypes import Symbol
 import sys
 
 class Node:
@@ -11,14 +11,18 @@ class Node:
         self.parent = parent
         self.action_taken = action_taken
 
+        self.state.max_turns = self.state.turn_count + self.args['depth_limit']
+        self.random_c = self.args['random_c']
+
         self.children = []
-        self.expandable_moves = self.state.get_valid_moves()
+        self.expandable_moves = self.state.for_fully_expanded_MCTS()# self.state.get_valid_moves()
+        if len(self.expandable_moves) == 0:
+            raise RuntimeError("Expandable moves is empty")
 
         self.visit_count = 0
         self.value_sum = 0
 
-        self.state.max_turns = self.state.turn_count + self.args['depth_limit']
-        self.random_c = self.args['random_c']
+        
     
 
     def is_fully_expanded(self):
@@ -54,8 +58,6 @@ class Node:
     
     def simulate(self):
         value, is_terminal = self.state.get_value_and_terminated()
-        if self.state.get_current_player().playerID != self.parent.state.get_current_player().playerID:
-            value = 1 - value
 
         if is_terminal:
             return value
@@ -64,11 +66,13 @@ class Node:
         while True:
             valid_moves = rollout_state.get_moves_for_MCTS(self.random_c)
             if len(valid_moves) == 0:
+                # Print debug info to stderr only (avoids garbled output in worker processes).
                 for p in rollout_state.board.players:
-                    print(p.playerID, p.walls)
+                    print(p.playerID, p.walls, file=sys.stderr)
                 rollout_state.print_valid_moves()
                 rollout_state.display_board()
-                print("Current player", rollout_state.get_current_player())
+                print("Current player", rollout_state.get_current_player(), file=sys.stderr)
+                raise RuntimeError("simulate() reached a state with no valid moves — check get_moves_for_MCTS()")
             action = valid_moves[np.random.choice(len(valid_moves))]
             rollout_state.player_action(action)
             rollout_state.next_turn()
@@ -96,9 +100,24 @@ class MCTS:
         verbose = False if not "verbose" in self.args else self.args["verbose"]
         is_first_display = True
 
-        if state.nr_walls_left() == 0:
-            # Should return the action for the shortest path
+        if state.get_winner_MCTS() == state.get_current_player():
+            # Current player has the shortest path — advance along it
             action = state.shortest_path_to_win_next_move(state.get_current_player())
+            if action is None:
+                import random
+                action = random.choice(state.valid_moves())
+            action_probs = np.zeros(state.action_size)
+            action_probs[state.player_action_to_int(action)] = 1
+            return action_probs
+
+        if state.nr_walls_left() == 0:
+            # No walls left for either player — MCTS would immediately see a terminal
+            # root (get_winner_MCTS resolves by path length). Just advance along the
+            # shortest path; that is the only sensible move without walls.
+            action = state.shortest_path_to_win_next_move(state.get_current_player())
+            if action is None:
+                import random
+                action = random.choice(state.valid_moves())
             action_probs = np.zeros(state.action_size)
             action_probs[state.player_action_to_int(action)] = 1
             return action_probs
@@ -126,12 +145,24 @@ class MCTS:
             value, is_terminal = node.state.get_value_and_terminated()
             if node.state.get_current_player().playerID != root.state.get_current_player().playerID:
                 value = 1 - value
+                if i == 0:
+                    raise RuntimeError("Shouldn't happen is terminal first iteration")
 
             if not is_terminal:
                 node = node.expand()
                 value = node.simulate()
                 
             node.backpropogate(value)
+
+        # Check for a guaranteed winning move among the children of the root.
+        for child in root.children:
+            winner = child.state.get_winner()
+            if winner is not None:
+                if winner.playerID == root.state.get_current_player().playerID:
+                    # Found a winning move.
+                    action_probs = np.zeros(self.game.action_size)
+                    action_probs[self.game.player_action_to_int(child.action_taken)] = 1.0
+                    return action_probs
 
         action_probs = np.zeros(self.game.action_size)
         for child in root.children:

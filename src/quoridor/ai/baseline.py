@@ -3,9 +3,9 @@ Baseline agents for Quoridor to benchmark your AI model against.
 Compatible with your game implementation.
 """
 import random
-from boardTypes import Direction, WallOrientation, Symbol
-from Monto_Carlos_tree_search import MCTS
-from mcts_multiprocess import MCTS_multiprocess
+from ..boardTypes import Direction, WallOrientation, Symbol
+from .Monto_Carlos_tree_search import MCTS
+from .mcts_multiprocess import MCTS_multiprocess
 import numpy as np
 import sys
 import time
@@ -252,7 +252,7 @@ class TryToBeSmartAgent(BaselineAgent):
         opponent_dist = cloned_game.shortest_path_to_win(opponent)
 
         if (opponent_dist - player_dist > 2 or player.walls > 3 and opponent_dist < 3) and player.walls > 0:
-            array_of_moves = cloned_game.all_valid_optimal_wall_placements()
+            array_of_moves = cloned_game.add_new_dist_to_wall_placement(cloned_game.all_valid_optimal_wall_placements())
             if len(array_of_moves) > 0:
                 max_dist = -1
                 moves = []
@@ -396,7 +396,7 @@ def benchmark_against_baselines(your_agent, num_games=20, board_size=9, verbose=
     Returns:
         Dictionary with win rates against each baseline
     """
-    from game import Game  # Import your game class
+    from ..game import Game  # Import your game class
     
     baselines = [
         #RandomAgent(),
@@ -463,7 +463,7 @@ def benchmark_against_baselines(your_agent, num_games=20, board_size=9, verbose=
 
 # Example usage and integration with your training code:
 if __name__ == "__main__":
-    from game import Game, BOARD_SIZE
+    from ..game import Game, BOARD_SIZE
     
     print("Testing Baseline Agents\n")
     
@@ -479,7 +479,7 @@ if __name__ == "__main__":
     }
     args2 = {
         'C': 1.41,
-        'num_searches': 2600,
+        'num_searches': 4000,
         'depth_limit': 50,
         'verbose': False,
         #'num_threads': 8
@@ -492,15 +492,15 @@ if __name__ == "__main__":
     print("mcts multiprocess_agent vs multiprocess_agent (10 games) where num_searches is increased by 200 each time:")
     print("=" * 81)
     for i in range(10):
-        print("multiprocess_agent1, Num_searches:", args2["num_searches"])
-        print("multiprocess_agent2, Num_searches:", args1["num_searches"])
+        print("multiprocess_agent1, Num_searches:", args1["num_searches"])
+        print("multiprocess_agent2, Num_searches:", args2["num_searches"])
         mcts_multiprocess_agent1 = MCTS_multiprocessAgent(game, args1)
         mcts_multiprocess_agent2 = MCTS_multiprocessAgent(game, args2)
         game_instance = Game(BOARD_SIZE, BOARD_SIZE, 20, 2, max_turns=100)
         result = play_match(mcts_multiprocess_agent1, mcts_multiprocess_agent2, game_instance, verbose=False, display_Board=True)
-        winner = "mcts multiprocess_agent1" if result == 1 else "multiprocess_agent2" if result == -1 else "Draw"
+        winner = "multiprocess_agent1" if result == 1 else "multiprocess_agent2" if result == -1 else "Draw"
         print(f"  Game {i+1}: {winner} wins")
-        args2["num_searches"] += 200
+        args1["num_searches"] += 1000
     
     print("\n" + "=" * 60)
     print("Full benchmark: MCTS agent vs all baselines")

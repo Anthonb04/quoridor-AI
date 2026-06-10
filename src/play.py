@@ -3,10 +3,10 @@ import random
 import numpy as np
 from time import sleep
 
-from game import Game
+from quoridor.game import Game
 from model import QuoridorNet
-from trainWeirdIde import state_to_tensor, get_action_space_mapping, BOARD_SIZE, NUM_CHANNELS
-from boardTypes import Direction, WallOrientation
+from train import state_to_tensor, get_action_space_mapping, BOARD_SIZE, NUM_CHANNELS
+from quoridor.boardTypes import Direction, WallOrientation
 
 DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 MODEL_SAVE_PATH = "quoridor_model.pth"

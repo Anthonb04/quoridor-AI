@@ -2,8 +2,8 @@ import unittest
 from unittest.mock import Mock, MagicMock
 import numpy as np
 
-# Assuming Monto_Carlos_tree_search.py is in the same directory
-from Monto_Carlos_tree_search import MCTS, Node
+# Updated import for the restructured project
+from quoridor.ai.Monto_Carlos_tree_search import MCTS, Node
 
 class MockGame:
     def __init__(self, action_size=4):

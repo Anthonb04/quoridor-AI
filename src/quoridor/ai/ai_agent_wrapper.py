@@ -4,8 +4,8 @@ Add this to your training code to benchmark during training.
 """
 import torch
 import numpy as np
-from baseline_quoridor import BaselineAgent
-from boardTypes import Direction
+from .baseline import BaselineAgent
+from ..boardTypes import Direction
 
 
 class AIModelAgent(BaselineAgent):
@@ -25,7 +25,7 @@ class AIModelAgent(BaselineAgent):
         self.model.eval()
         
         # Get current state as tensor (using your state_to_tensor function)
-        from train import state_to_tensor  # Import your function
+        from ...train import state_to_tensor  # Import your function
         current_state_tensor = state_to_tensor(game_instance).to(self.device)
         
         # Get model predictions
@@ -95,7 +95,7 @@ Add this to your train() function after each epoch or every N epochs:
 
 # Inside your training loop (in train.py):
 if (epoch + 1) % 10 == 0:  # Benchmark every 10 epochs
-    print(f"\n{'='*70}")
+    print(f"\\n{'='*70}")
     print(f"BENCHMARKING at Epoch {epoch + 1}")
     print(f"{'='*70}")
     
@@ -109,7 +109,7 @@ if (epoch + 1) % 10 == 0:  # Benchmark every 10 epochs
     )
     
     # Run benchmark
-    from baseline_quoridor import benchmark_against_baselines
+    from .baseline import benchmark_against_baselines
     results = benchmark_against_baselines(
         your_agent=ai_agent,
         num_games=20,  # 20 games per baseline
@@ -119,10 +119,10 @@ if (epoch + 1) % 10 == 0:  # Benchmark every 10 epochs
     
     # Optional: Log results to a file or plot
     with open('benchmark_results.txt', 'a') as f:
-        f.write(f"\nEpoch {epoch + 1}:\n")
+        f.write(f"\\nEpoch {epoch + 1}:\\n")
         for baseline_name, stats in results.items():
             f.write(f"  {baseline_name}: {stats['win_rate']*100:.1f}% "
-                   f"({stats['wins']}/{stats['wins']+stats['losses']+stats['draws']})\n")
+                   f"({stats['wins']}/{stats['wins']+stats['losses']+stats['draws']})\\n")
     
     # Resume training
     model.train()
@@ -181,13 +181,13 @@ if __name__ == "__main__":
     print("This module provides the AIModelAgent wrapper.")
     print("Import it into your training code to benchmark your model.")
     print("\nExample usage:")
-    print("""
-    from ai_agent_wrapper import AIModelAgent
-    from baseline_quoridor import benchmark_against_baselines
+    print(\"\"\"
+    from .ai_agent_wrapper import AIModelAgent
+    from .baseline import benchmark_against_baselines
     
     # Create wrapper for your model
     ai_agent = AIModelAgent(model, action_to_idx, idx_to_action, DEVICE)
     
     # Run benchmark
     results = benchmark_against_baselines(ai_agent, num_games=20)
-    """)
+    \"\"\")

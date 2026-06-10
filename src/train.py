@@ -1,0 +1,345 @@
+import torch
+import torch.nn as nn
+import torch.nn.functional as F  
+import torch.optim as optim
+from torch.utils.data import Dataset, DataLoader
+import numpy as np
+import random
+import os
+
+from quoridor.game import Game
+from quoridor.boardTypes import Direction, WallOrientation, Symbol
+from quoridor.ai.mcts_multiprocess import MCTS_multiprocess as MCTS
+from quoridor.ai.alphazero_mcts import AlphaZeroMCTS
+from model import QuoridorNet
+import copy
+
+
+# Global Constants
+BOARD_SIZE = 9
+NUM_CHANNELS = 6
+ACTION_SIZE = 140
+DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+def get_action_space_mapping(board_size=9):
+    """
+    Maps each of the 140 possible actions to a unique integer index (0-139).
+    - 12 pawn movement (indices 0 to 11)
+    - 64 horizontal walls (indices 12 to 75)
+    - 64 vertical walls (indices 76 to 139    
+    """
+    action_to_idx = {}
+    idx_to_action = {}
+
+    # 1. Pawn movements (12 directions)
+    for d in Direction:
+        idx = d.value - 1
+        action_to_idx[d] = idx
+        idx_to_action[idx] = d
+
+    # 2. Horizontal Wall placements
+    for x in range(board_size - 1):
+        for y in range(board_size - 1):
+            idx = 12 + x * 8 + y
+            action = (x, y, WallOrientation.HORIZONTAL)
+            action_to_idx[action] = idx
+            idx_to_action[idx] = action
+
+    # 3. Vertical Wall placements
+    for x in range(board_size - 1):
+        for y in range(board_size - 1):
+            idx = 76 + x * 8 + y
+            action = (x, y, WallOrientation.VERTICAL)
+            action_to_idx[action] = idx
+            idx_to_action[idx] = action
+
+    return action_to_idx, idx_to_action
+
+ACTION_TO_IDX, IDX_TO_ACTION = get_action_space_mapping(BOARD_SIZE)
+
+
+def state_to_tensor(game_instance):
+    """
+    Converts a game instance into a (6, 9, 9) tensor from the active player's perspective.
+    Returns: a torch.Tensor of shape (1, 6, 9, 9) including batch dimension.
+    """
+    # 1. Rotate board to the current active player's perspective
+    neutral_state = game_instance.change_perspective()
+    board_size = neutral_state.board.width
+
+    active_player = neutral_state.get_current_player()
+    opponent = None
+    for player in neutral_state.board.players:
+        if player.playerID != active_player.playerID:
+            opponent = player
+            break
+
+    state = np.zeros((NUM_CHANNELS, board_size, board_size), dtype=np.float32)
+
+    # Channel 0: Active player position
+    state[0, active_player.y, active_player.x] = 1.0
+
+    # Channel 1: Opponent position
+    if opponent is not None:
+        state[1, opponent.y, opponent.x] = 1.0
+
+    # Channel 2: Horizontal Walls (padded to 9x9)
+    h_walls = np.array(neutral_state.board.horizontalWalls, dtype=np.float32)
+    state[2, :board_size-1, :board_size] = h_walls
+
+    # Channel 3: Vertical Walls (padded to 9x9)
+    v_walls = np.array(neutral_state.board.verticalWalls, dtype=np.float32)
+    state[3, :board_size, :board_size-1] = v_walls
+
+    # Channel 4: Active player's remaining walls (normalized)
+    max_walls = neutral_state.board.totalWalls
+    state[4, :, :] = active_player.walls / max_walls
+
+    # Channel 5: Opponent's remaining walls (normalized)
+    if opponent is not None:
+        state[5, :, :] = opponent.walls / max_walls
+
+    return torch.tensor(state, dtype=torch.float32).unsqueeze(0)
+
+class QuoridorDataset(Dataset):
+    """PyTorch Dataset to handle training samples"""
+    def __init__(self, data):
+        # data is a list of tuples: (state_tensor, target_policy_probs, target value)
+        self.data = data
+
+    def __len__(self):
+        return len(self.data)
+
+    def __getitem__(self, idx):
+        state, policy, value = self.data[idx]
+        # Remove batch dimension from state tensor so DataLoader can batch them properly
+        return state.squeeze(0), torch.tensor(policy, dtype=torch.float32), torch.tensor(value, dtype=torch.float32)
+
+def collect_self_play_data(num_games=10, mcts_searches=100, is_alphazero=False, model=None, exp_moves=10):
+    """
+    Generates training data by playing games using MCTS.
+    If is_alphazero is True, uses Neural Network-guided AlphaZero MCTS.
+    """
+    mcts_type = "AlphaZero MCTS" if is_alphazero else "Original MCTS"
+    print(f"Generating training data by running {num_games} self-play games with {mcts_searches} {mcts_type} searches per game")
+    data = []
+
+    # MCTS configuration
+    mcts_args = {
+        'C': 1.41,
+        'num_searches': mcts_searches,
+        'depth_limit': 100,
+        'verbose': False,
+        'random_c': 0.99
+    }
+
+    for game_idx in range(num_games):
+        game = Game(BOARD_SIZE, BOARD_SIZE, 20, 2, max_turns=100)
+        game_history = [] # To store (state_tensor, policy_probs, active_player_id)
+        
+        # Initialize MCTS
+        if is_alphazero:
+            mcts = AlphaZeroMCTS(game, model, mcts_args)
+        else:
+            mcts = MCTS(game, mcts_args)
+
+        while not game.game_over():
+            # Get state representation
+            state_tensor = state_to_tensor(game)
+            active_player = game.get_current_player()
+            active_id = active_player.playerID
+
+            # Run MCTS search from active player's perspective
+            neutral_state = game.change_perspective()
+            policy_probs = mcts.search(neutral_state)
+
+            # Record state history
+            game_history.append((state_tensor, policy_probs, active_id))
+
+            # Select and execute action
+            # For exploration during training, sample proportionally to visit counts for the first 10 moves
+            if game.turn_count < exp_moves:
+                # Add a tiny epsilon to avoid floating point errors
+                probs_sum = np.sum(policy_probs)
+                if probs_sum > 0:
+                    normalized_probs = policy_probs / probs_sum
+                    action_idx = np.random.choice(len(policy_probs), p=normalized_probs)
+                else:
+                    action_idx = np.random.choice(len(policy_probs))
+            else:
+                action_idx = np.argmax(policy_probs)
+                
+            action = game.int_to_player_action(action_idx)
+            # Adapt action to the actual board perspective and play it
+            action = game.change_perspectiv_for_action(action)
+            
+            # Double check if action fails path blocking (rotation asymmetry)
+            test_game = game.clone()
+            try:
+                test_game.player_action(action)
+            except RuntimeError:
+                action = game.shortest_path_to_win_next_move(game.get_current_player())
+                
+            game.player_action(action)
+            game.next_turn()
+
+        # Determine winner and assign values
+        winner = game.get_winner()
+        print(f" Game {game_idx + 1} finished. Winner: {winner.playerID.value if winner else 'Draw'}")
+
+        for state_tensor, policy_probs, active_id in game_history:
+            if winner is None:
+                value = 0.0 # Draw
+            elif winner.playerID == active_id:
+                value = 1.0 # Win for the player whose turn it was
+            else:
+                value = -1.0 # Loss
+
+            data.append((state_tensor, policy_probs, value))
+
+    return data
+
+def train(model, dataset_data, epochs=20, batch_size=32, lr=0.001):
+    """
+    Trains the network on the collected dataset.
+    """
+    dataset = QuoridorDataset(dataset_data)
+    loader = DataLoader(dataset, batch_size=batch_size, shuffle=True)
+
+    optimizer = optim.Adam(model.parameters(), lr=lr, weight_decay=1e-4)
+
+    model.train()
+    print("Starting training...")
+    for epoch in range(epochs):
+        epoch_policy_loss = 0.0
+        epoch_value_loss = 0.0
+        epoch_total_loss = 0.0
+
+        for states, target_policies, target_values in loader:
+            states = states.to(DEVICE)
+            target_policies = target_policies.to(DEVICE)
+            target_values = target_values.unsqueeze(1).to(DEVICE) # Shape (batch_size, 1)
+
+            # Forward pass
+            log_policies, values = model(states)
+
+            # Loss calculations
+            # F.kl_div(log_policies, target_policies) is perfect for policy loss
+            policy_loss = -torch.mean(torch.sum(target_policies * log_policies, dim=1))
+            value_loss = F.mse_loss(values, target_values)
+            total_loss = policy_loss + value_loss
+
+            # Backward pass and optimization
+            optimizer.zero_grad()
+            total_loss.backward()
+            optimizer.step()
+
+            epoch_policy_loss += policy_loss.item()
+            epoch_value_loss += value_loss.item()
+            epoch_total_loss += total_loss.item()
+
+        print(f"Epoch {epoch+1:02d}/{epochs:02d} | "                           
+            f"Policy Loss: {epoch_policy_loss/len(loader):.4f} | "           
+            f"Value Loss: {epoch_value_loss/len(loader):.4f} | "             
+            f"Total Loss: {epoch_total_loss/len(loader):.4f}")
+        
+
+def load_model(filepath="quoridor_model.pth"):
+    # 1. Initialize Model                                                      
+    model = QuoridorNet(board_size=BOARD_SIZE, input_channels=NUM_CHANNELS).to(DEVICE)  
+    try:
+        model.load_state_dict(torch.load(filepath, map_location=DEVICE))
+        model.eval()
+        print(f"Successfully loaded model from {filepath}")
+    except FileNotFoundError:
+        print(f"Error: Could not find {filepath}. Have you trained the model yet?")
+        exit(1)
+    return model
+
+def train_from_scratch():
+    # 1. Initialize Model                                                      
+    model = QuoridorNet(board_size=BOARD_SIZE, input_channels=NUM_CHANNELS).to(DEVICE)                                                                       
+                                                                                
+    # 2. Collect training data                                                                                                                         
+    training_data = collect_self_play_data(num_games=5, mcts_searches=1000)     
+                                                                                
+    # 3. Train the model                                                       
+    train(model, training_data, epochs=30, batch_size=16)                      
+                                                                                
+    # 4. Save the model weights                                                
+    torch.save(model.state_dict(), "quoridor_model.pth")                       
+    print("Model saved to quoridor_model.pth!")
+
+def train_alphaZero_style(filepath="quoridor_model.pth", training_data=None, data_it=100, evaluation_it=20, exp_moves=10, epoch=20, batch_size=32, lr=0.001) -> tuple[list]:
+    """Trains the network AlphaZero-style via self-play, then updates the model.
+
+    The model plays games against itself to generate training data. It then trains 
+    on this new data, evaluates the new weights against the old ones, and the winner 
+    becomes the base model for the next iteration.
+
+    Args:
+        filepath: The path to the saved model file. Defaults to "quoridor_model.pth".
+        training_data: Existing training data list to append to. If None, a new 
+            list is initialized.
+        data_it: The number of self-play iterations to run for data generation.
+        evaluation_it: The number of games played to evaluate if the new model 
+            outperforms the old one.
+        exp_moves: The number of opening moves where exploration (randomness/noise) 
+            is enforced.
+        epoch: The number of training epochs to run on the newly generated data.
+        batch_size: The mini-batch size for the neural network training.
+        lr: The learning rate for the optimizer.
+
+    Returns:
+        A tuple containing:
+            - filepath: The newly trained or retained best QuoridorNet model.
+            - training_data: The updated list of collected training data.
+    """
+
+    if training_data is None:
+        training_data = []
+
+    # 1. Initialize Model                                                      
+    best_model = load_model(filepath)
+    
+    # 2. Collect training data
+    training_data += collect_self_play_data(num_games=data_it, mcts_searches=100, is_alphazero=True, model=best_model, exp_moves=exp_moves)
+    
+    # 3. Train the new model
+    candidate_model = copy.deepcopy(best_model)
+    train(candidate_model, training_data, epochs=epoch, batch_size=batch_size, lr=lr)
+
+    # 4. Evaluate the two models
+    candidate_wins = evaluate_models(candidate_model, best_model, games=evaluation_it)
+    
+    # AlphaZero rule: Candidate must win a clear majority (e.g., > 55%) to replace the old model
+    win_threshold = evaluation_it * 0.55
+    if candidate_wins > win_threshold:
+        print(f"New model accepted! Wins: {candidate_wins}/{evaluation_it}")
+        best_model = candidate_model
+        # Save the new best model to disk
+        # save_model(best_model, filepath)
+    else:
+        print(f"Candidate rejected. Keeping old model. Wins: {candidate_wins}/{evaluation_it}")
+
+    # 5. Save the model
+    torch.save(model.state_dict(), "quoridor_model.pth")                       
+    print("Model saved to quoridor_model.pth!")
+
+    return training_data
+
+
+    
+
+
+
+
+
+            
+if __name__ == "__main__":                                                                                                                                 
+    train_alphaZero_style()                                                                                                                            
+                                                              
+
+
+
+

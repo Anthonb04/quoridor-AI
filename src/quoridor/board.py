@@ -1,5 +1,5 @@
-from player import Player
-from boardTypes import Symbol, Direction
+from .player import Player
+from .boardTypes import Symbol, Direction
 
 
 class Board:
@@ -50,8 +50,13 @@ class Board:
 
 
     def rotate(self):
-        self.horizontalWalls = [y[::-1] for y in self.horizontalWalls[::-1]]
-        self.verticalWalls = [x[::-1] for x in self.verticalWalls[::-1]]
+        self.horizontalWalls = [row[::-1] for row in self.horizontalWalls[::-1]]
+        self.verticalWalls = [row[::-1] for row in self.verticalWalls[::-1]]
+        # After reversing, the START (1) and END (2) markers of every wall are
+        # swapped in position. Swap them back so the cross-wall check (== 1)
+        # works correctly in the rotated board.
+        self.horizontalWalls = [[2 if v == 1 else (1 if v == 2 else v) for v in row] for row in self.horizontalWalls]
+        self.verticalWalls   = [[2 if v == 1 else (1 if v == 2 else v) for v in row] for row in self.verticalWalls]
         self.players = [p.rotate(self.width, self.height) for p in self.players]
 
         

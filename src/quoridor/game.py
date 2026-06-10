@@ -1,9 +1,11 @@
 from collections import deque
 import heapq
-from board import Board
-from boardTypes import Symbol, Direction, WallOrientation
-from player import Player
+from .board import Board
+from .boardTypes import Symbol, Direction, WallOrientation
+from .player import Player
 import random
+from .astar import AStar, AStarNode
+
 
 BOARD_SIZE = 9
 
@@ -44,6 +46,37 @@ class Game:
             orientation, x, y = action
             if not self.place_wall(x, y, orientation):
                 print("Invalid Action", action)
+                print(f"  In all_valid_walls_placement(): {action in self.all_valid_walls_placement()}")
+                # --- Which exact condition caused the failure? ---
+                if orientation == WallOrientation.HORIZONTAL:
+                    c1 = self.board.horizontalWalls[y][x]
+                    c2 = self.board.horizontalWalls[y][x + 1]
+                    cross = self.board.verticalWalls[y][x]
+                    print(f"  horizontalWalls[{y}][{x}]   = {c1}  (must be 0)")
+                    print(f"  horizontalWalls[{y}][{x+1}] = {c2}  (must be 0)")
+                    print(f"  verticalWalls[{y}][{x}] (cross-wall) = {cross}  (must not be 1)")
+                else:  # VERTICAL
+                    c1 = self.board.verticalWalls[y][x]
+                    c2 = self.board.verticalWalls[y + 1][x]
+                    cross = self.board.horizontalWalls[y][x]
+                    print(f"  verticalWalls[{y}][{x}]   = {c1}  (must be 0)")
+                    print(f"  verticalWalls[{y+1}][{x}] = {c2}  (must be 0)")
+                    print(f"  horizontalWalls[{y}][{x}] (cross-wall) = {cross}  (must not be 1)")
+                # --- Path check ---
+                if orientation == WallOrientation.VERTICAL:
+                    self.board.verticalWalls[y][x] = 1
+                    self.board.verticalWalls[y + 1][x] = 2
+                else:
+                    self.board.horizontalWalls[y][x] = 1
+                    self.board.horizontalWalls[y][x + 1] = 2
+                path_ok = self.valid_placed_walls()
+                if orientation == WallOrientation.VERTICAL:
+                    self.board.verticalWalls[y][x] = 0
+                    self.board.verticalWalls[y + 1][x] = 0
+                else:
+                    self.board.horizontalWalls[y][x] = 0
+                    self.board.horizontalWalls[y][x + 1] = 0
+                print(f"  valid_placed_walls() (path check) = {path_ok}")
                 self.display_board()
                 raise RuntimeError("Invalid Action")
                 #self.print_all_valid_walls_placement()
@@ -65,7 +98,7 @@ class Game:
             orientation, x, y = action
             return 12 + (orientation.value - 1) * 64 + x * 8 + y
         else:
-            print("Invalid action")
+            print("Invalid action", action)
             raise TypeError
     
     def change_perspectiv_for_action(self, action):
@@ -74,11 +107,15 @@ class Game:
                 return Direction(action.value - 1 if action.value % 2 == 0 else action.value + 1)
             elif isinstance(action, tuple) and len(action) == 3:
                 orientation, x, y = action
-                x = self.board.width - x - 2
-                y = self.board.height - y - 2
+                if orientation == WallOrientation.VERTICAL:
+                    x = self.board.width - x - 2
+                    y = self.board.height - y - 2
+                else:  # HORIZONTAL
+                    x = self.board.width - x - 2
+                    y = self.board.height - y - 2
                 return (orientation, x, y)
             else:
-                print("Invalid action")
+                print("Invalid action", action)
                 raise TypeError
             
         return action
@@ -277,147 +314,15 @@ class Game:
         Returns all valid wallplacements and valid player moves on the board
         """
         return self.valid_moves() + self.all_valid_walls_placement()
-    
-    def get_moves_for_MCTS_old(self, random_C : float):
-        """
-        This function is for MCTS to make the number of moves smaller and less random. To make the game shorter.
-        It will give more optimal moves. However with random_C we can force the agent to ...
-        
-        :param self: Description
-        :param random_C: Is a constant used to decide to return all moves
-        :type random_C: float
-        """
-
-        random_value = random.random()
-        if random_C >= 1:
-            random_C = 1
-            chance_all_optimal_moves = 0
-            split_chance_other = 0
-        else:
-            rest_chance = 1 - random_C
-            chance_all_optimal_moves = rest_chance * 0.82
-            split_chance_other = (1 - random_C - chance_all_optimal_moves) / 2
-
-
-        # Returns only moves that follow the shortest path.
-        if random_value < split_chance_other:
-            array_of_moves = self.shortest_path_to_win_next_move_array(self.get_current_player())
-            if len(array_of_moves) > 0:
-                return array_of_moves
-            else:
-                print(self.get_current_player())
-                print(self.shortest_path_to_win(self.get_current_player()))
-                self.print_valid_moves()
-                self.display_board()
-                raise RuntimeError("Logic error in function(get_moves_for_MCTS): Shouldn't be possible! We are at the goal")
-
-        # Returns the optimal wall placement at this turn to make the opponent shortest path so long as possible.
-        elif self.get_current_player().walls > 0 and random_value < split_chance_other*2:
-            array_of_moves = self.all_valid_optimal_wall_placements()
-            if random.random() < 0.7:
-                if len(array_of_moves) > 0:
-                    return [i[1] for i in array_of_moves]
-            else:
-                max_dist = -1
-                moves = []
-                for move in array_of_moves:
-                    if move[0] > max_dist:
-                        max_dist = move[0]
-                        moves = [move[1]]
-                    elif move[0] == max_dist:
-                        moves.append(move[1])
-                
-                if len(moves) > 0:
-                    return moves
-            
-        # Return optimal move this turn to stop a possible block
-        elif self.get_current_player().walls > 0 and random_value < split_chance_other*3:
-            array_of_moves = self.all_valid_stop_opponent_longer_dist()
-            if len(array_of_moves) > 0:
-                return [i[1] for i in array_of_moves]
-
-        # Return combined (moves follow the shortest path) + (optimal wall placement all) + (optimal wall placement to stop possible block)
-        elif self.get_current_player().walls > 0 and random_value < chance_all_optimal_moves:
-            array_of_moves = self.shortest_path_to_win_next_move_array(self.get_current_player())
-            if len(array_of_moves) > 0:
-                return array_of_moves + [i[1] for i in self.all_valid_optimal_wall_placements()] #+ [i[1] for i in self.all_valid_stop_opponent_longer_dist()]
-            else:
-                print(self.get_current_player())
-                print(self.shortest_path_to_win(self.get_current_player()))
-                self.print_valid_moves()
-                self.display_board()
-                raise RuntimeError("Logic error in function(get_moves_for_MCTS): Shouldn't be possible! We are at the goal")
-            
-        
-        return self.get_valid_moves()
-
-        
-    def get_moves_for_MCTS_old_not_done(self, random_C : float):
-        """
-        This function is for MCTS to make the number of moves smaller and less random. To make the game shorter.
-        It will give more optimal moves. However with random_C we can force the agent to ...
-        
-        :param self: Description
-        :param random_C: Is a constant used to decide to return all moves
-        :type random_C: float
-        """
-
-        random_value = random.random()
-        if random_C >= 1:
-            random_C = 1
-            chance_all_optimal_moves = 0
-            rest_chance = 0
-        else:
-            rest_chance = 1 - random_C
-
-        opponent_idx = (self.currentPlayerIndex + 1) % 2
-        opponent = self.board.players[opponent_idx]
-        opponent_dist = self.shortest_path_to_win(opponent)
-        player_dist = self.shortest_path_to_win(self.get_current_player())
-        if ((player_dist - opponent_dist < 4 and random_value < random_C) or random_value < rest_chance/2) and self.get_current_player().walls > 0:
-            if random.random() < 0.2:
-                array_of_moves = self.all_valid_optimal_wall_placements()
-                if random.random() < 0.7:
-                    if len(array_of_moves) > 0:
-                        return [i[1] for i in array_of_moves]
-                else:
-                    max_dist = -1
-                    moves = []
-                    for move in array_of_moves:
-                        if move[0] > max_dist:
-                            max_dist = move[0]
-                            moves = [move[1]]
-                        elif move[0] == max_dist:
-                            moves.append(move[1])
-                
-                    if len(moves) > 0:
-                        return moves
-            
-            return self.all_valid_walls_placement()
-        
-        if random_value < random_C + rest_chance/2:
-            array_of_moves = self.shortest_path_to_win_next_move_array(self.get_current_player())
-            if len(array_of_moves) > 0:
-                return array_of_moves
-            else:
-                print(self.get_current_player())
-                print(self.shortest_path_to_win(self.get_current_player()))
-                self.print_valid_moves()
-                self.display_board()
-                raise RuntimeError("Logic error in function(get_moves_for_MCTS): Shouldn't be possible! We are at the goal")
-            
-        return self.valid_moves()
-
                     
     def for_fully_expanded_MCTS(self):
-        if random.random() < 0.8:
+        random_value = random.random()
+        if random_value < 0.5:
             return self.get_valid_moves()
-        elif random.random() < 0.1:
-            return self.shortest_path_to_win_next_move_array(self.get_current_player()) + [x[1] for x in self.all_valid_stop_opponent_longer_dist()]
+        elif random_value < 0.95:
+            return self.shortest_path_to_win_next_move_array(self.get_current_player()) + self.could_block_opponent_optimal_wall_placement() + self.all_valid_optimal_wall_placements()
         else:
-            return self.shortest_path_to_win_next_move_array(self.get_current_player()) + [x[1] for x in self.all_valid_optimal_wall_placements()]
-
-            
+            return self.shortest_path_to_win_next_move_array(self.get_current_player()) + self.all_valid_optimal_wall_placements() + [i[1] for i in self.all_valid_stop_opponent_longer_dist()]
         
     def get_moves_for_MCTS(self, random_C : float):
         """
@@ -450,7 +355,7 @@ class Game:
             if random.random() < 0.5:
                 array_of_moves = self.all_valid_optimal_wall_placements()
                 if len(array_of_moves) > 0:
-                    return [i[1] for i in array_of_moves]
+                    return [i for i in array_of_moves]
             elif random.random() < 0.05:
                 array_of_moves = self.all_valid_stop_opponent_longer_dist()
                 if len(array_of_moves) > 0:
@@ -618,7 +523,7 @@ class Game:
         
         # The player for the opponent to block is the current player of the original game.
         # In the cloned game, the "opponent" is the original player.
-        opponents_best_placements = game_for_opponent.all_valid_optimal_wall_placements()
+        opponents_best_placements = game_for_opponent.add_new_dist_to_wall_placement(game_for_opponent.all_valid_optimal_wall_placements())
         
         if not opponents_best_placements:
             # The opponent has no way to extend our path, so there's nothing to block.
@@ -630,7 +535,7 @@ class Game:
         list_of_good_wall_placements = []
         
         # This approach is more efficient as it only checks valid placements.
-        for orientation, x, y in self.all_valid_walls_placement():
+        for orientation, x, y in self.could_block_opponent_optimal_wall_placement():
             
             # Temporarily place our wall to see its effect
             if orientation == WallOrientation.HORIZONTAL:
@@ -644,7 +549,7 @@ class Game:
             game_for_opponent_after_my_move = self.clone()
             game_for_opponent_after_my_move.currentPlayerIndex = opponent_idx
             
-            new_opponents_best_placements = game_for_opponent_after_my_move.all_valid_optimal_wall_placements()
+            new_opponents_best_placements = game_for_opponent_after_my_move.add_new_dist_to_wall_placement(game_for_opponent_after_my_move.all_valid_optimal_wall_placements())
 
             if not new_opponents_best_placements:
                 # Our wall prevents the opponent from making any path-extending moves.
@@ -666,9 +571,39 @@ class Game:
                 self.board.verticalWalls[y + 1][x] = 0
 
         return list_of_good_wall_placements
+    
+    def add_new_dist_to_wall_placement(self, wall_placements: list[tuple[WallOrientation, int, int]]) -> list[tuple[int, tuple[WallOrientation, int, int]]]:
+        wall_placements_with_dist = []
+        for placement in wall_placements:
+            wall_placements_with_dist.append((self.shortest_path_to_win(self.get_current_player()), placement))
+        return wall_placements_with_dist
         
     
-    def all_valid_optimal_wall_placements(self, opponent: Player | None = None) -> list[tuple[int, tuple[WallOrientation, int, int]]]:
+    def could_block_opponent_optimal_wall_placement(self) -> list[tuple[WallOrientation, int, int]]:
+        player = self.get_current_player()
+        start = AStarNode(player.x, player.y)
+
+        target_y_or_x, is_horizontal_target = self.goal_for_player(player)
+        path = AStar().search(start, target_y_or_x, is_horizontal_target, self.board)
+
+        all_valid_walls = self.all_valid_walls_placement()
+        if not all_valid_walls:
+            return []
+
+        could_block_list = []
+        for i in range(len(path)):
+            node = path[i]
+            for posX in range(node.x-2, node.x+1):
+                for posY in range(node.y-2, node.y+1):
+                    if (WallOrientation.HORIZONTAL, posX, posY) in all_valid_walls and (WallOrientation.HORIZONTAL, posX, posY) not in could_block_list:
+                        could_block_list.append((WallOrientation.HORIZONTAL, posX, posY))
+                    if (WallOrientation.VERTICAL, posX, posY) in all_valid_walls and (WallOrientation.VERTICAL, posX, posY) not in could_block_list:
+                        could_block_list.append((WallOrientation.VERTICAL, posX, posY))
+
+        return could_block_list
+        
+    
+    def all_valid_optimal_wall_placements(self, opponent: Player | None = None) -> list[tuple[WallOrientation, int, int]]:
         """
         Return a list of all valid wall placements for the current player that makes the shortest path to the goal longer for the opponent.
         
@@ -676,59 +611,63 @@ class Game:
         :return: Returns a list of tuples with the distance to the goal and the wall placement.
         :rtype: list[tuple[int, tuple[WallOrientation, int, int]]]
         """
-        list_of_valid_walls_longer_path = []
-        if self.get_current_player().walls <= 0:
-            return list_of_valid_walls_longer_path
-
         if opponent is None:
-            opponent = self.board.players[(self.currentPlayerIndex + 1) % 2]
+            opponent = self.board.players[(self.currentPlayerIndex + 1) % self.board.nrPlayers]
 
-        opponent_dist_goal = self.shortest_path_to_win(opponent)
-        if opponent_dist_goal == -1:  # Opponent is already blocked, no wall placement can be "more optimal".
-            raise RuntimeError("Logic error in function(all_valid_optimal_wall_placements): Opponent is blocked!")
+        start = AStarNode(opponent.x, opponent.y)
 
-        # Iterate over all possible top-left corners for wall placements
-        for y in range(self.board.height - 1):
-            for x in range(self.board.width - 1):
-                # --- Try placing a HORIZONTAL wall ---
-                if self.board.horizontalWalls[y][x] == 0 and self.board.horizontalWalls[y][x + 1] == 0 and self.board.verticalWalls[y][x] % 2 == 0:
-                    # Temporarily place the wall
-                    self.board.horizontalWalls[y][x] = 1
-                    self.board.horizontalWalls[y][x + 1] = 2
+        target_y_or_x, is_horizontal_target = self.goal_for_player(opponent)
+        path = AStar().search(start, target_y_or_x, is_horizontal_target, self.board)
 
-                    # Check if placement is valid (doesn't block all paths) and get new path lengths
-                    path_lengths = {p.playerID: self.shortest_path_to_win(p) for p in self.board.players}
+        all_valid_walls = self.all_valid_walls_placement()
+        if not all_valid_walls:
+            return []
+        
+        list_of_valid_walls_longer_path = []
+        for i in range(1, len(path)):
+            node_before = path[i-1]
+            node = path[i]
+            direction = (node.x - node_before.x, node.y - node_before.y)
+            if direction == (1, 0):
+                orientation = WallOrientation.VERTICAL
+                if (orientation, node_before.x, node_before.y-1) in all_valid_walls:
+                    list_of_valid_walls_longer_path.append((orientation, node_before.x, node_before.y-1))
+                if (orientation, node_before.x, node_before.y) in all_valid_walls:
+                    list_of_valid_walls_longer_path.append((orientation, node_before.x, node_before.y))
+            elif direction == (0, 1):
+                orientation = WallOrientation.HORIZONTAL
+                if (orientation, node_before.x-1, node_before.y) in all_valid_walls:
+                    list_of_valid_walls_longer_path.append((orientation, node_before.x-1, node_before.y))
+                if (orientation, node_before.x, node_before.y) in all_valid_walls:
+                    list_of_valid_walls_longer_path.append((orientation, node_before.x, node_before.y))
 
-                    if all(length != -1 for length in path_lengths.values()):
-                        # Placement is valid, check if it's optimal
-                        new_opponent_dist = path_lengths[opponent.playerID]
-                        if new_opponent_dist > opponent_dist_goal:
-                            list_of_valid_walls_longer_path.append(
-                                (new_opponent_dist, (WallOrientation.HORIZONTAL, x, y)))
+            elif direction == (-1, 0):
+                orientation = WallOrientation.VERTICAL
+                if (orientation, node_before.x-1, node_before.y-1) in all_valid_walls:
+                    list_of_valid_walls_longer_path.append((WallOrientation.VERTICAL, node_before.x-1, node_before.y-1))
+                if (orientation, node_before.x-1, node_before.y) in all_valid_walls:
+                    list_of_valid_walls_longer_path.append((WallOrientation.VERTICAL, node_before.x-1, node_before.y))
+            elif direction == (0, -1):
+                orientation = WallOrientation.HORIZONTAL
+                if (orientation, node_before.x-1, node_before.y-1) in all_valid_walls:
+                    list_of_valid_walls_longer_path.append((orientation, node_before.x-1, node_before.y-1))
+                if (orientation, node_before.x, node_before.y-1) in all_valid_walls:
+                    list_of_valid_walls_longer_path.append((orientation, node_before.x, node_before.y-1))
 
-                    # Undo wall placement for the next iteration
-                    self.board.horizontalWalls[y][x] = 0
-                    self.board.horizontalWalls[y][x + 1] = 0
 
-                # --- Try placing a VERTICAL wall ---
-                if self.board.verticalWalls[y][x] == 0 and self.board.verticalWalls[y + 1][x] == 0 and self.board.horizontalWalls[y][x] % 2 == 0:
-                    # Temporarily place the wall
-                    self.board.verticalWalls[y][x] = 1
-                    self.board.verticalWalls[y + 1][x] = 2
 
-                    # Check if placement is valid and get new path lengths
-                    path_lengths = {p.playerID: self.shortest_path_to_win(p) for p in self.board.players}
-
-                    if all(length != -1 for length in path_lengths.values()):
-                        # Placement is valid, check if it's optimal
-                        new_opponent_dist = path_lengths[opponent.playerID]
-                        if new_opponent_dist > opponent_dist_goal:
-                            list_of_valid_walls_longer_path.append(
-                                (new_opponent_dist, (WallOrientation.VERTICAL, x, y)))
-
-                    # Undo wall placement for the next iteration
-                    self.board.verticalWalls[y][x] = 0
-                    self.board.verticalWalls[y + 1][x] = 0
+            """# Vertical wall
+            if node_before.y == node.y:
+                if (WallOrientation.VERTICAL, node_before.x, node_before.y-1) in all_valid_walls:
+                    list_of_valid_walls_longer_path.append((WallOrientation.VERTICAL, node_before.x, node_before.y-1))
+                if (WallOrientation.VERTICAL, node_before.x, node_before.y) in all_valid_walls:
+                    list_of_valid_walls_longer_path.append((WallOrientation.VERTICAL, node_before.x, node_before.y))
+            # Horizontal wall
+            elif node_before.x == node.x:
+                if (WallOrientation.HORIZONTAL, node_before.x-1, node_before.y) in all_valid_walls:
+                    list_of_valid_walls_longer_path.append((WallOrientation.HORIZONTAL, node_before.x-1, node_before.y))
+                if (WallOrientation.HORIZONTAL, node_before.x, node_before.y) in all_valid_walls:
+                    list_of_valid_walls_longer_path.append((WallOrientation.HORIZONTAL, node_before.x, node_before.y))"""
 
         return list_of_valid_walls_longer_path
     
@@ -790,6 +729,18 @@ class Game:
         else:
             return True
             
+    def goal_for_player(self, player : Player) -> tuple[int, bool]:
+        if player.playerID == Symbol.PLAYER_1:
+            return (self.board.height - 1, True)
+        elif player.playerID == Symbol.PLAYER_2:
+            return (0, True)
+        elif player.playerID == Symbol.PLAYER_3:
+            return (0, False)
+        elif player.playerID == Symbol.PLAYER_4:
+            return (self.board.width - 1, False)
+        else:
+            print("Invalid player ID")
+            raise RuntimeError("Invalid player ID")
             
     def shortest_path_to_win(self, player):
         """
@@ -1083,7 +1034,50 @@ class Game:
     def is_opponent(self):
         return self.get_current_player().playerID != Symbol.PLAYER_1
     
+
+def test_change_perspective_and_change_perspective_action():
+    # Test for Player 1 (no rotation)
+    game = Game(9, 9, 20, 2)
+    game_cloned = game.change_perspective()   # no rotation for player 1
+    action = game.get_valid_moves()[67]        # pick a wall action
+    game.player_action(action)
+    game_cloned.player_action(game_cloned.change_perspectiv_for_action(action))
+    p1_result = (game.board.horizontalWalls == game_cloned.board.horizontalWalls and
+                    game.board.verticalWalls == game_cloned.board.verticalWalls)
+    print(f"Player 1 perspective test: {p1_result}")        
+
+    # Test for Player 2 (WITH rotation)
+    game2 = Game(9, 9, 20, 2)
+    game2.next_turn()                          # advance to player 2's turn
+    game2_cloned = game2.change_perspective()  # rotated forplayer 2
+    action2 = game2.get_valid_moves()[67]
+    game2.player_action(action2)
+    game2_cloned.player_action(game2_cloned.change_perspectiv_for_action(action2))
+    p2_result = (game2.board.horizontalWalls == game2_cloned.board.horizontalWalls and
+                    game2.board.verticalWalls == game2_cloned.board.verticalWalls)
+    print(f"Player 2 perspective test: {p2_result}")
+
+
+    # Rotate for Player 1
+    game = game.change_perspective()
+    game_cloned = game_cloned.change_perspective()
+    p1_result = (game.board.horizontalWalls == game_cloned.board.horizontalWalls and
+                    game.board.verticalWalls == game_cloned.board.verticalWalls)
+    print(f"Player 1 perspective test: {p1_result}")        
+
+    # Rotate for Player 2
+    game2 = game2.change_perspective()
+    game2_cloned.next_turn()
+    game2_cloned = game2_cloned.change_perspective()
+    p2_result = (game2.board.horizontalWalls == game2_cloned.board.horizontalWalls and
+                    game2.board.verticalWalls == game2_cloned.board.verticalWalls)
+    print(f"Player 2 perspective test: {p2_result}")
+    print(action)
+
 if __name__ == "__main__":
+    test_change_perspective_and_change_perspective_action()
+
+    pass
     game = Game(9, 9, 20, 2)
 
     while True:
@@ -1164,6 +1158,14 @@ if __name__ == "__main__":
             else:
                 print("Invalid wall orientation. Please enter 'horizontal' or 'vertical'.")
                 continue
+
+        elif moveOrPlace == 'q':
+            break
+        
+        elif moveOrPlace == 'r':
+            game.reset_game()
+            print("Game reset.")
+            continue        
         else:
             print("Invalid option. Please enter 'm' to move or 'p' to place a wall.")
             continue

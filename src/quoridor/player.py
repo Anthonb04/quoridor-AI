@@ -1,4 +1,4 @@
-from boardTypes import Symbol, Direction
+from .boardTypes import Symbol, Direction
 
 class Player:
     """
