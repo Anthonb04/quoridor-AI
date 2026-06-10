@@ -5,13 +5,16 @@ import torch.optim as optim
 from torch.utils.data import Dataset, DataLoader
 import numpy as np
 import random
-import os
 
 from quoridor.game import Game
 from quoridor.boardTypes import Direction, WallOrientation, Symbol
 from quoridor.ai.mcts_multiprocess import MCTS_multiprocess as MCTS
 from quoridor.ai.alphazero_mcts import AlphaZeroMCTS
 from model import QuoridorNet
+from quoridor.ai.baseline import play_match
+
+import os
+import shutil
 import copy
 
 
@@ -130,7 +133,9 @@ def collect_self_play_data(num_games=10, mcts_searches=100, is_alphazero=False, 
         'num_searches': mcts_searches,
         'depth_limit': 100,
         'verbose': False,
-        'random_c': 0.99
+        'random_c': 0.99,
+        'add_noise': True,
+        'dirichlet_alpha': 0.3
     }
 
     for game_idx in range(num_games):
@@ -157,7 +162,7 @@ def collect_self_play_data(num_games=10, mcts_searches=100, is_alphazero=False, 
             game_history.append((state_tensor, policy_probs, active_id))
 
             # Select and execute action
-            # For exploration during training, sample proportionally to visit counts for the first 10 moves
+            # For exploration during training, sample proportionally to visit counts for the first `exp_moves`
             if game.turn_count < exp_moves:
                 # Add a tiny epsilon to avoid floating point errors
                 probs_sum = np.sum(policy_probs)
@@ -270,7 +275,47 @@ def train_from_scratch():
     torch.save(model.state_dict(), "quoridor_model.pth")                       
     print("Model saved to quoridor_model.pth!")
 
-def train_alphaZero_style(filepath="quoridor_model.pth", training_data=None, data_it=100, evaluation_it=20, exp_moves=10, epoch=20, batch_size=32, lr=0.001) -> tuple[list]:
+def evaluate_models(candidate_model, best_model, games=20):
+    """
+    Pits the candidate model against the best model.
+    Returns the number of games won by the candidate model.
+    """
+    from evaluate_model import AlphaZeroAgent
+    
+    print(f"\n--- Evaluating Candidate Model vs Best Model ({games} games) ---")
+    
+    # 50 searches is usually a good balance of speed and strength for evaluation
+    candidate_agent = AlphaZeroAgent(candidate_model, num_searches=50)
+    candidate_agent.name = "Candidate Model"
+    
+    best_agent = AlphaZeroAgent(best_model, num_searches=50)
+    best_agent.name = "Best Model"
+    
+    candidate_wins = 0
+    draws = 0
+    
+    for i in range(games):
+        game = Game(BOARD_SIZE, BOARD_SIZE, 20, 2, max_turns=200)
+        
+        # Alternate starting player
+        if i % 2 == 0:
+            res = play_match(candidate_agent, best_agent, game, verbose=False)
+            if res == 1:
+                candidate_wins += 1
+            elif res == 0:
+                draws += 1
+        else:
+            res = play_match(best_agent, candidate_agent, game, verbose=False)
+            if res == -1:
+                candidate_wins += 1
+            elif res == 0:
+                draws += 1
+                
+        print(f"Eval Game {i+1}/{games} finished. Candidate total wins: {candidate_wins}")
+        
+    return candidate_wins
+
+def train_alphaZero_style(filepath="quoridor_model.pth", training_data=None, data_it=100, evaluation_it=20, exp_moves=10, epoch=20, batch_size=32, lr=0.001, max_data_size=50000) -> tuple[list]:
     """Trains the network AlphaZero-style via self-play, then updates the model.
 
     The model plays games against itself to generate training data. It then trains 
@@ -289,6 +334,7 @@ def train_alphaZero_style(filepath="quoridor_model.pth", training_data=None, dat
         epoch: The number of training epochs to run on the newly generated data.
         batch_size: The mini-batch size for the neural network training.
         lr: The learning rate for the optimizer.
+        max_data_size: Maximum number of states to keep in the replay buffer.
 
     Returns:
         A tuple containing:
@@ -303,7 +349,15 @@ def train_alphaZero_style(filepath="quoridor_model.pth", training_data=None, dat
     best_model = load_model(filepath)
     
     # 2. Collect training data
-    training_data += collect_self_play_data(num_games=data_it, mcts_searches=100, is_alphazero=True, model=best_model, exp_moves=exp_moves)
+    new_data = collect_self_play_data(num_games=data_it, mcts_searches=100, is_alphazero=True, model=best_model, exp_moves=exp_moves)
+    training_data.extend(new_data)
+    
+    # Enforce maximum replay buffer size (keep only the newest data)
+    if len(training_data) > max_data_size:
+        print(f"Replay buffer exceeded {max_data_size}. Discarding {len(training_data) - max_data_size} oldest samples.")
+        training_data = training_data[-max_data_size:]
+    else:
+        print(f"Current replay buffer size: {len(training_data)} samples.")
     
     # 3. Train the new model
     candidate_model = copy.deepcopy(best_model)
@@ -318,28 +372,40 @@ def train_alphaZero_style(filepath="quoridor_model.pth", training_data=None, dat
         print(f"New model accepted! Wins: {candidate_wins}/{evaluation_it}")
         best_model = candidate_model
         # Save the new best model to disk
-        # save_model(best_model, filepath)
+        torch.save(best_model.state_dict(), filepath)
+        print(f"New best model saved to {filepath}")
     else:
-        print(f"Candidate rejected. Keeping old model. Wins: {candidate_wins}/{evaluation_it}")
-
-    # 5. Save the model
-    torch.save(model.state_dict(), "quoridor_model.pth")                       
-    print("Model saved to quoridor_model.pth!")
+        print(f"New model rejected. Wins: {candidate_wins}/{evaluation_it}. Keeping old model.")
 
     return training_data
-
-
-    
-
-
-
-
-
             
-if __name__ == "__main__":                                                                                                                                 
-    train_alphaZero_style()                                                                                                                            
-                                                              
-
-
-
-
+if __name__ == "__main__":
+    # Example usage for continuous AlphaZero training loop:
+    # 
+    # filepath = "quoridor_model.pth"
+    # data = []
+    # for generation in range(10): # Run 10 generations of self-improvement
+    #     print(f"\n========== GENERATION {generation+1} ==========")
+    #     data = train_alphaZero_style(
+    #         filepath=filepath, 
+    #         training_data=data, 
+    #         data_it=20,          # 20 self-play games per generation
+    #         evaluation_it=10,    # 10 games to evaluate
+    #         exp_moves=10
+    #     )
+    data = None
+    epoch = 5
+    batch_size = 64
+    os.makedirs("../models", exist_ok=True)
+    
+    for generation in range(100):
+        print(f"\n========== GENERATION {generation+1} ==========")
+            
+        data = train_alphaZero_style(filepath="quoridor_model.pth", training_data=data, data_it=100, evaluation_it=20, exp_moves=10, epoch=epoch, batch_size=batch_size, lr=0.001, max_data_size=50000)
+        
+        # Save a backup for this generation
+        backup_path = f"../models/quoridor_model_gen_{generation+1}.pth"
+        shutil.copy("quoridor_model.pth", backup_path)
+        print(f"Generation {generation+1} model backed up to {backup_path}")
+        if generation < 5:
+            batch_size *= 2

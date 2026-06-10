@@ -3,7 +3,6 @@ import math
 import sys
 import torch
 import random
-from train import state_to_tensor, DEVICE
 
 class AlphaZeroNode:
     def __init__(self, game, args, state, parent=None, action_taken=None, prior_prob=0.0):
@@ -93,6 +92,10 @@ class AlphaZeroMCTS:
         self.args = args
         
     def search(self, state):
+        """
+        Runs the AlphaZero MCTS search.
+        """
+        from train import state_to_tensor, DEVICE
         root = AlphaZeroNode(self.game, self.args, state)
         
         verbose = False if not "verbose" in self.args else self.args["verbose"]
@@ -133,15 +136,26 @@ class AlphaZeroMCTS:
             
             # Expansion & Evaluation
             if not is_terminal:
-                state_tensor = state_to_tensor(node.state).to(DEVICE)
-                with torch.no_grad():
-                    log_policies, nn_value = self.model(state_tensor)
+                if node.is_expanded:
+                    # Should not happen ideally
+                    value = 0
+                else:
+                    state_tensor = state_to_tensor(node.state).to(DEVICE)
+                    with torch.no_grad():
+                        log_policies, nn_value = self.model(state_tensor)
                     policy_probs = torch.exp(log_policies).cpu().numpy()[0]
                     # value from tanh is in [-1, 1], scale to [0, 1] win probability
                     value = (nn_value.item() + 1) / 2
                     
                 node.expand(policy_probs)
                 
+                # Apply Dirichlet noise to the root node if enabled
+                if node == root and self.args.get('add_noise', False) and len(root.children) > 0:
+                    alpha = self.args.get('dirichlet_alpha', 0.3)
+                    noise = np.random.dirichlet([alpha] * len(root.children))
+                    for i, child in enumerate(root.children):
+                        child.prior_prob = 0.75 * child.prior_prob + 0.25 * noise[i]
+            
             # Backpropagation
             node.backpropagate(value)
             
