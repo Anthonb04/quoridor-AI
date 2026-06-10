@@ -315,7 +315,7 @@ def evaluate_models(candidate_model, best_model, games=20):
         
     return candidate_wins
 
-def train_alphaZero_style(filepath="quoridor_model.pth", training_data=None, data_it=100, evaluation_it=20, exp_moves=10, epoch=20, batch_size=32, lr=0.001, max_data_size=50000) -> tuple[list]:
+def train_alphaZero_style(filepath="quoridor_model.pth", training_data=None, data_it=100, evaluation_it=20, exp_moves=10, epoch=20, batch_size=32, lr=0.001, max_data_size=50000) -> list:
     """Trains the network AlphaZero-style via self-play, then updates the model.
 
     The model plays games against itself to generate training data. It then trains 
@@ -337,9 +337,7 @@ def train_alphaZero_style(filepath="quoridor_model.pth", training_data=None, dat
         max_data_size: Maximum number of states to keep in the replay buffer.
 
     Returns:
-        A tuple containing:
-            - filepath: The newly trained or retained best QuoridorNet model.
-            - training_data: The updated list of collected training data.
+        - training_data: The updated list of collected training data.
     """
 
     if training_data is None:
@@ -393,13 +391,27 @@ if __name__ == "__main__":
     #         evaluation_it=10,    # 10 games to evaluate
     #         exp_moves=10
     #     )
+    import time
     data = None
     epoch = 5
     batch_size = 64
     os.makedirs("../models", exist_ok=True)
     
-    for generation in range(100):
-        print(f"\n========== GENERATION {generation+1} ==========")
+    total_generations = 100
+    gen_durations = []
+    
+    for generation in range(total_generations):
+        gen_start_time = time.time()
+        print(f"\n========== GENERATION {generation+1}/{total_generations} ==========")
+        
+        # Calculate and print ETA if we have previous data
+        if gen_durations:
+            avg_duration = sum(gen_durations) / len(gen_durations)
+            gens_remaining = total_generations - generation
+            eta_seconds = avg_duration * gens_remaining
+            eta_hours = int(eta_seconds // 3600)
+            eta_minutes = int((eta_seconds % 3600) // 60)
+            print(f"Estimated Time Remaining: ~{eta_hours}h {eta_minutes}m")
             
         data = train_alphaZero_style(filepath="quoridor_model.pth", training_data=data, data_it=100, evaluation_it=20, exp_moves=10, epoch=epoch, batch_size=batch_size, lr=0.001, max_data_size=50000)
         
@@ -407,5 +419,13 @@ if __name__ == "__main__":
         backup_path = f"../models/quoridor_model_gen_{generation+1}.pth"
         shutil.copy("quoridor_model.pth", backup_path)
         print(f"Generation {generation+1} model backed up to {backup_path}")
+        
+        gen_end_time = time.time()
+        gen_durations.append(gen_end_time - gen_start_time)
+        
+        # Keep only the last 5 generations for the moving average to adapt to batch size changes
+        if len(gen_durations) > 5:
+            gen_durations.pop(0)
+            
         if generation < 5:
             batch_size *= 2
