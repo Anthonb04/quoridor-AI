@@ -138,15 +138,18 @@ def collect_self_play_data(num_games=10, mcts_searches=100, is_alphazero=False, 
         'dirichlet_alpha': 0.3
     }
 
+    # Initialize MCTS once outside the loop to avoid leaking multiprocessing pools!
+    if is_alphazero:
+        mcts = AlphaZeroMCTS(None, model, mcts_args)
+    else:
+        mcts = MCTS(None, mcts_args)
+
     for game_idx in range(num_games):
         game = Game(BOARD_SIZE, BOARD_SIZE, 20, 2, max_turns=100)
         game_history = [] # To store (state_tensor, policy_probs, active_player_id)
         
-        # Initialize MCTS
-        if is_alphazero:
-            mcts = AlphaZeroMCTS(game, model, mcts_args)
-        else:
-            mcts = MCTS(game, mcts_args)
+        # Update the game instance for the reusable MCTS object
+        mcts.game = game
 
         while not game.game_over():
             # Get state representation
@@ -266,14 +269,15 @@ def train_from_scratch():
     model = QuoridorNet(board_size=BOARD_SIZE, input_channels=NUM_CHANNELS).to(DEVICE)                                                                       
                                                                                 
     # 2. Collect training data                                                                                                                         
-    training_data = collect_self_play_data(num_games=5, mcts_searches=1000)     
+    training_data = collect_self_play_data(num_games=100, mcts_searches=1000, exp_moves=30)     
                                                                                 
     # 3. Train the model                                                       
-    train(model, training_data, epochs=30, batch_size=16)                      
+    train(model, training_data, epochs=30, batch_size=32, lr=0.001)                      
                                                                                 
     # 4. Save the model weights                                                
     torch.save(model.state_dict(), "quoridor_model.pth")                       
     print("Model saved to quoridor_model.pth!")
+    return training_data
 
 def evaluate_models(candidate_model, best_model, games=20):
     """
@@ -391,8 +395,10 @@ if __name__ == "__main__":
     #         evaluation_it=10,    # 10 games to evaluate
     #         exp_moves=10
     #     )
+    data = train_from_scratch()
+
+
     import time
-    data = None
     epoch = 5
     batch_size = 64
     os.makedirs("../models", exist_ok=True)
@@ -413,7 +419,7 @@ if __name__ == "__main__":
             eta_minutes = int((eta_seconds % 3600) // 60)
             print(f"Estimated Time Remaining: ~{eta_hours}h {eta_minutes}m")
             
-        data = train_alphaZero_style(filepath="quoridor_model.pth", training_data=data, data_it=100, evaluation_it=20, exp_moves=10, epoch=epoch, batch_size=batch_size, lr=0.001, max_data_size=50000)
+        data = train_alphaZero_style(filepath="quoridor_model.pth", training_data=data, data_it=100, evaluation_it=20, exp_moves=30, epoch=epoch, batch_size=batch_size, lr=0.001, max_data_size=50000)
         
         # Save a backup for this generation
         backup_path = f"../models/quoridor_model_gen_{generation+1}.pth"
