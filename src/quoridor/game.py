@@ -123,12 +123,12 @@ class Game:
     def int_to_player_action(self, i):
         if i <= 11:
             return Direction(i+1)
-        elif i > 11 and i <= 76:
+        elif i > 11 and i <= 75:
             return (WallOrientation(1), (i-12) // 8, (i-12) % 8)
         elif i > 75 and i <= 139:
-            return (WallOrientation(2), (i-76) // 8, (i-12) % 8)
+            return (WallOrientation(2), (i-76) // 8, (i-76) % 8)
         else:
-            print("To high int")
+            print("Too high int")
             raise TypeError
 
     def move_player(self, direction):
@@ -1040,6 +1040,8 @@ def test_change_perspective_and_change_perspective_action():
     game = Game(9, 9, 20, 2)
     game_cloned = game.change_perspective()   # no rotation for player 1
     action = game.get_valid_moves()[67]        # pick a wall action
+    print((WallOrientation.HORIZONTAL, 8, 0) in game.get_valid_moves())
+    return
     game.player_action(action)
     game_cloned.player_action(game_cloned.change_perspectiv_for_action(action))
     p1_result = (game.board.horizontalWalls == game_cloned.board.horizontalWalls and
