@@ -155,7 +155,7 @@ class OriginalMCTSAgent(BaselineAgent):
             return ('wall', action[1], action[2], action[0])
 
 def main():
-    model = load_model()
+    model = load_model("/home/anthon/Documents/git/quoridor-AI/models/quoridor_model_gen_6.pth")
     
     print("\n--- Quoridor AI Evaluation ---")
     print("1. Play interactively against the trained Neural Network")

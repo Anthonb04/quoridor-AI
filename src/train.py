@@ -186,6 +186,7 @@ def collect_self_play_data(num_games=10, mcts_searches=100, is_alphazero=False, 
             try:
                 test_game.player_action(action)
             except RuntimeError:
+                print("Shortest path")
                 action = game.shortest_path_to_win_next_move(game.get_current_player())
                 
             game.player_action(action)
@@ -264,12 +265,33 @@ def load_model(filepath="quoridor_model.pth"):
         exit(1)
     return model
 
+def save_training_data(data, filepath="training_data.pt"):
+    """Saves the collected training data (list of tuples) to disk."""
+    torch.save(data, filepath)
+    print(f"Saved {len(data)} training samples to {filepath}")
+
+def load_training_data(filepath="training_data.pt"):
+    """Loads previously saved training data from disk."""
+    try:
+        data = torch.load(filepath)
+        print(f"Successfully loaded {len(data)} training samples from {filepath}")
+        return data
+    except FileNotFoundError:
+        print(f"Error: Could not find {filepath}.")
+        return []
+
+def generate_and_save_mcts_data(num_games=10, searches=1000, filepath="mcts_data.pt"):
+    """Runs original MCTS to collect data and saves it directly to disk."""
+    data = collect_self_play_data(num_games=num_games, mcts_searches=searches, is_alphazero=False)
+    save_training_data(data, filepath)
+    return data
+
 def train_from_scratch():
     # 1. Initialize Model                                                      
     model = QuoridorNet(board_size=BOARD_SIZE, input_channels=NUM_CHANNELS).to(DEVICE)                                                                       
                                                                                 
     # 2. Collect training data                                                                                                                         
-    training_data = collect_self_play_data(num_games=100, mcts_searches=1000, exp_moves=30)     
+    training_data = collect_self_play_data(num_games=100, mcts_searches=6000, exp_moves=30)     
                                                                                 
     # 3. Train the model                                                       
     train(model, training_data, epochs=30, batch_size=32, lr=0.001)                      
@@ -351,7 +373,7 @@ def train_alphaZero_style(filepath="quoridor_model.pth", training_data=None, dat
     best_model = load_model(filepath)
     
     # 2. Collect training data
-    new_data = collect_self_play_data(num_games=data_it, mcts_searches=100, is_alphazero=True, model=best_model, exp_moves=exp_moves)
+    new_data = collect_self_play_data(num_games=data_it, mcts_searches=400, is_alphazero=True, model=best_model, exp_moves=exp_moves)
     training_data.extend(new_data)
     
     # Enforce maximum replay buffer size (keep only the newest data)
@@ -397,6 +419,8 @@ if __name__ == "__main__":
     #     )
     data = train_from_scratch()
 
+    save_training_data(data, filepath="training_data.pt")
+    
 
     import time
     epoch = 5
@@ -419,7 +443,7 @@ if __name__ == "__main__":
             eta_minutes = int((eta_seconds % 3600) // 60)
             print(f"Estimated Time Remaining: ~{eta_hours}h {eta_minutes}m")
             
-        data = train_alphaZero_style(filepath="quoridor_model.pth", training_data=data, data_it=100, evaluation_it=20, exp_moves=30, epoch=epoch, batch_size=batch_size, lr=0.001, max_data_size=50000)
+        data = train_alphaZero_style(filepath="quoridor_model.pth", training_data=data, data_it=50, evaluation_it=20, exp_moves=30, epoch=epoch, batch_size=batch_size, lr=0.001, max_data_size=50000)
         
         # Save a backup for this generation
         backup_path = f"../models/quoridor_model_gen_{generation+1}.pth"
