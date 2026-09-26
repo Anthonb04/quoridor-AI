@@ -316,13 +316,33 @@ class Game:
         return self.valid_moves() + self.all_valid_walls_placement()
                     
     def for_fully_expanded_MCTS(self):
-        random_value = random.random()
-        if random_value < 0.5:
-            return self.get_valid_moves()
-        elif random_value < 0.95:
-            return self.shortest_path_to_win_next_move_array(self.get_current_player()) + self.could_block_opponent_optimal_wall_placement() + self.all_valid_optimal_wall_placements()
-        else:
-            return self.shortest_path_to_win_next_move_array(self.get_current_player()) + self.all_valid_optimal_wall_placements() + [i[1] for i in self.all_valid_stop_opponent_longer_dist()]
+        # 1. ALWAYS include the best path moves
+        # Explicitly type as list to avoid Pylance complaining about appending tuples to list[Direction]
+        moves: list = list(self.shortest_path_to_win_next_move_array(self.get_current_player()))
+        
+        # 2. ALWAYS include all other basic pawn moves (crucial for dodging traps)
+        for pawn_move in self.valid_moves():
+            if pawn_move not in moves:
+                moves.append(pawn_move)
+                
+        # 3. Only include walls if they are highly disruptive (prune useless walls)
+        if self.get_current_player().walls > 0:
+            blocking_walls = self.could_block_opponent_optimal_wall_placement()
+            if blocking_walls:
+                for wall in blocking_walls:
+                    if wall not in moves:
+                        moves.append(wall)
+            
+            # Optionally add top walls that delay the opponent
+            delay_walls = self.all_valid_stop_opponent_longer_dist()
+            # Sort to actually get the "top" walls (highest distance delay first)
+            delay_walls.sort(key=lambda x: x[0], reverse=True)
+            
+            for dist, wall in delay_walls[:3]: # Only take the top 3 best walls!
+                if wall not in moves:
+                    moves.append(wall)
+                    
+        return moves
         
     def get_moves_for_MCTS(self, random_C : float):
         """
@@ -335,12 +355,8 @@ class Game:
         """
 
         random_value = random.random()
-        if random_C >= 1:
-            random_C = 1
-            rest_chance = 0
-        else:
-            rest_chance = 1 - random_C
-
+        
+        # 1. High probability: Just take the shortest path.
         if random_value < random_C:
             array_of_moves = self.shortest_path_to_win_next_move_array(self.get_current_player())
             if len(array_of_moves) > 0:
@@ -351,19 +367,16 @@ class Game:
                 self.print_valid_moves()
                 self.display_board()
                 raise RuntimeError("Logic error in function(get_moves_for_MCTS): Shouldn't be possible! We are at the goal")
-        elif self.get_current_player().walls > 0 and random_value < random_C + rest_chance/2:
-            if random.random() < 0.5:
-                array_of_moves = self.all_valid_optimal_wall_placements()
-                if len(array_of_moves) > 0:
-                    return [i for i in array_of_moves]
-            elif random.random() < 0.05:
-                array_of_moves = self.all_valid_stop_opponent_longer_dist()
-                if len(array_of_moves) > 0:
-                    return [i[1] for i in array_of_moves]
-            
-            return self.all_valid_walls_placement()
-        else:
-            return self.valid_moves()
+
+        # 2. Low probability: Do something random to add variance.
+        if self.get_current_player().walls > 0 and random.random() < 0.2:
+            # 20% chance to just place a completely random valid wall
+            valid_walls = self.all_valid_walls_placement()
+            if valid_walls:
+                return [random.choice(valid_walls)]
+                
+        # 3. Fallback: take a random valid pawn move
+        return self.valid_moves()
     
 
 
@@ -964,11 +977,20 @@ class Game:
         if self.turn_count >= self.max_turns:
             if verbose:
                 print("Game ended due to turn limit.")
-            shortest_distances = [(self.shortest_path_to_win(p), p) for p in self.board.players]
-
-            # Find the minimum distance among valid players
-            min_dist, winner = min(shortest_distances, key=lambda item: item[0])
-            return winner
+            if len(self.board.players) == 2:
+                p1, p2 = self.board.players[0], self.board.players[1]
+                d1 = self.shortest_path_to_win(p1)
+                d2 = self.shortest_path_to_win(p2)
+                if d1 < d2:
+                    return p1
+                elif d2 < d1:
+                    return p2
+                else:
+                    return None  # Pure tie
+            else:
+                shortest_distances = [(self.shortest_path_to_win(p), p) for p in self.board.players]
+                min_dist, winner = min(shortest_distances, key=lambda item: item[0])
+                return winner
 
         return None # Game is not over
     
@@ -982,20 +1004,22 @@ class Game:
         """
         nr_walls = self.nr_walls_left()
         if nr_walls == 0:
-            shortest_distances = [(self.shortest_path_to_win(p), p) for p in self.board.players]
-
-            # Find the minimum distance among valid players
-            _, winner = min(shortest_distances, key=lambda item: item[0])
-            return winner
+            curr_p = self.get_current_player()
+            opp_p = [p for p in self.board.players if p.playerID != curr_p.playerID][0]
+            d_curr = self.shortest_path_to_win(curr_p)
+            d_opp = self.shortest_path_to_win(opp_p)
+            if d_curr <= d_opp:
+                return curr_p
+            else:
+                return opp_p
 
         elif nr_walls == self.get_current_player().walls:
-            shortest_distances = [(self.shortest_path_to_win(p), p) for p in self.board.players]
-
-            # Find the minimum distance among valid players
-            _, winner = min(shortest_distances, key=lambda item: item[0])
-            if winner == self.get_current_player():
-                return self.get_current_player() 
-        
+            curr_p = self.get_current_player()
+            opp_p = [p for p in self.board.players if p.playerID != curr_p.playerID][0]
+            d_curr = self.shortest_path_to_win(curr_p)
+            d_opp = self.shortest_path_to_win(opp_p)
+            if d_curr <= d_opp:
+                return curr_p
 
         return self.get_winner(verbose)
         
@@ -1003,13 +1027,41 @@ class Game:
         return self.get_winner() is not None or self.turn_count >= self.max_turns
     
     def get_value_and_terminated(self):
-        winner = self.get_winner_MCTS()
-        if winner == self.get_current_player():
-            return 1, True
-        elif winner:
-            return 0, True
-        else:
-            return 0, False
+        # 1. Physical goal reach
+        for player in self.board.players:
+            if (player.playerID == Symbol.PLAYER_1 and (player.y == self.board.height - 1 or 
+                (any(p.x == player.x and p.y == player.y+1 for p in self.board.players) and self.board.horizontalWalls[player.y][player.x] == 0 and player.y == self.board.height - 2))):
+                return (1.0 if player.playerID == self.get_current_player().playerID else 0.0), True
+            elif (player.playerID == Symbol.PLAYER_2 and (player.y == 0 or 
+                  (any(p.x == player.x and p.y == player.y-1 for p in self.board.players) and self.board.horizontalWalls[player.y-1][player.x] == 0 and player.y == 1))):
+                return (1.0 if player.playerID == self.get_current_player().playerID else 0.0), True
+
+        # 2. No walls left race
+        if self.nr_walls_left() == 0:
+            curr_p = self.get_current_player()
+            opp_p = [p for p in self.board.players if p.playerID != curr_p.playerID][0]
+            d_curr = self.shortest_path_to_win(curr_p)
+            d_opp = self.shortest_path_to_win(opp_p)
+            if d_curr <= d_opp:
+                return 1.0, True
+            else:
+                return 0.0, True
+
+        # 3. Turn limit / timeout (graded distance advantage)
+        if self.turn_count >= self.max_turns:
+            curr_p = self.get_current_player()
+            opp_p = [p for p in self.board.players if p.playerID != curr_p.playerID][0]
+            d_curr = self.shortest_path_to_win(curr_p)
+            d_opp = self.shortest_path_to_win(opp_p)
+            tot = d_curr + d_opp
+            if tot > 0:
+                margin = (d_opp - d_curr) / tot
+                value = 0.5 + 0.4 * margin
+            else:
+                value = 0.5
+            return value, True
+
+        return 0.0, False
     
     def reset_game(self):
         """
@@ -1022,11 +1074,18 @@ class Game:
         """
         Returns the board rotated so the other player sees it self as player 1
         """
-        change_perspective_game = self.clone()
-        if self.get_current_player().playerID != Symbol.PLAYER_1: 
-            change_perspective_game.board.rotate()
-
-        return change_perspective_game
+        new_game = self.clone()
+        if self.get_current_player().playerID != Symbol.PLAYER_1:
+            new_game.board.rotate()
+            new_game.turn_count = self.turn_count
+            # CRITICAL FIX: After rotating the board, the game logic still thinks 
+            # the active player is PLAYER_2 (whose target is y=0). Since we rotated them 
+            # to y=0, the game falsely thinks they have already won! We must swap their 
+            # IDs so the game engine treats the active player as PLAYER_1 (target y=8).
+            new_game.board.players[0].playerID = Symbol.PLAYER_2
+            new_game.board.players[1].playerID = Symbol.PLAYER_1
+            
+        return new_game
     
     def get_opponent_value(self, value):
         return value * (1 if self.get_current_player().playerID == Symbol.PLAYER_1 else -1)

@@ -27,18 +27,19 @@ def get_ai_move(model, game_instance):
     
     policy = torch.exp(log_policy).squeeze().cpu().numpy()
 
-    # 3. Get valid moves from the game
-    pawn_moves = game_instance.valid_moves()
-    wall_placements = game_instance.all_valid_walls_placement()
+    # 3. Get valid moves from the neutral game perspective
+    neutral_state = game_instance.change_perspective()
+    pawn_moves = neutral_state.valid_moves()
+    wall_placements = neutral_state.all_valid_walls_placement()
 
     # Convert wall placements from (orientation, x, y) to (x, y, orientation) to match action mapping
     wall_placements_converted = [(x, y, orientation) for orientation, x, y in wall_placements]
 
-    game_valid_actions = pawn_moves + wall_placements_converted
+    neutral_valid_actions = pawn_moves + wall_placements_converted
     
-    # Filter policy to only valid actions
+    # Filter policy to only valid neutral actions
     valid_action_indices = []
-    for action in game_valid_actions:
+    for action in neutral_valid_actions:
         if action in action_to_idx:
             valid_action_indices.append(action_to_idx[action])
 
@@ -52,28 +53,21 @@ def get_ai_move(model, game_instance):
     
     # Normalize the probabilities for valid actions
     sum_probs = np.sum(valid_policy_probs)
-    if sum_probs == 0: # Fallback if all valid actions had 0 probability (e.g., due to ReLU in policy head)
+    if sum_probs == 0: # Fallback if all valid actions had 0 probability
         print("Warning: All valid actions had zero probability. Choosing shortest path to win instead.")
-        move = game_instance.shortest_path_to_win_next_move(game_instance.get_current_player())
-        # If invalid random
-        if move not in game_valid_actions:
-            print(f"Error: AI chose an invalid move {move}. Falling back to random valid move.")
-            move = random.choice(game_valid_actions)
-        return move
-        
+        neutral_move = neutral_state.shortest_path_to_win_next_move(neutral_state.get_current_player())
+        if neutral_move not in neutral_valid_actions:
+            neutral_move = random.choice(neutral_valid_actions)
     else:
         valid_policy_probs /= sum_probs
         # 5. Find the best valid move from the policy (highest probability)
         chosen_action_idx = np.argmax(valid_policy_probs)
-
-    best_move = idx_to_action[chosen_action_idx]
+        neutral_move = idx_to_action[chosen_action_idx]
     
-    # Ensure the chosen move is actually valid (should be, due to filtering)
-    if best_move not in game_valid_actions:
-        print(f"Error: AI chose an invalid move {best_move}. Falling back to random valid move.")
-        best_move = random.choice(game_valid_actions)
+    # Un-flip the chosen move back to the REAL board perspective!
+    best_real_move = game_instance.change_perspectiv_for_action(neutral_move)
 
-    return best_move
+    return best_real_move
 
 def play_game():
     # Load the trained model

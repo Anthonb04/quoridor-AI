@@ -5,6 +5,7 @@ import torch.optim as optim
 from torch.utils.data import Dataset, DataLoader
 import numpy as np
 import random
+import math
 
 from quoridor.game import Game
 from quoridor.boardTypes import Direction, WallOrientation, Symbol
@@ -12,10 +13,12 @@ from quoridor.ai.mcts_multiprocess import MCTS_multiprocess as MCTS
 from quoridor.ai.alphazero_mcts import AlphaZeroMCTS
 from model import QuoridorNet
 from quoridor.ai.baseline import play_match
+from multiprocess_self_play import collect_self_play_data_multiprocess
 
 import os
 import shutil
 import copy
+import time
 
 
 # Global Constants
@@ -118,7 +121,7 @@ class QuoridorDataset(Dataset):
         # Remove batch dimension from state tensor so DataLoader can batch them properly
         return state.squeeze(0), torch.tensor(policy, dtype=torch.float32), torch.tensor(value, dtype=torch.float32)
 
-def collect_self_play_data(num_games=10, mcts_searches=100, is_alphazero=False, model=None, exp_moves=10):
+def collect_self_play_data(num_games=10, mcts_searches=200, is_alphazero=False, model=None, exp_moves=10):
     """
     Generates training data by playing games using MCTS.
     If is_alphazero is True, uses Neural Network-guided AlphaZero MCTS.
@@ -196,13 +199,31 @@ def collect_self_play_data(num_games=10, mcts_searches=100, is_alphazero=False, 
         winner = game.get_winner()
         print(f" Game {game_idx + 1} finished. Winner: {winner.playerID.value if winner else 'Draw'}")
 
-        for state_tensor, policy_probs, active_id in game_history:
-            if winner is None:
-                value = 0.0 # Draw
-            elif winner.playerID == active_id:
-                value = 1.0 # Win for the player whose turn it was
+        total_moves = len(game_history)
+        
+        # Calculate distance advantage if draw / timeout
+        draw_margin = 0.0
+        if winner is None:
+            p1 = game.board.players[0]
+            p2 = game.board.players[1]
+            d1 = game.shortest_path_to_win(p1)
+            d2 = game.shortest_path_to_win(p2)
+            tot = d1 + d2
+            if tot > 0:
+                draw_margin = (d2 - d1) / tot  # positive if p1 closer
+
+        for turn_index, (state_tensor, policy_probs, active_id) in enumerate(game_history):
+            discount = 0.99 ** (total_moves - turn_index - 1)
+            if winner is not None:
+                if winner.playerID == active_id:
+                    value = 1.0 * discount
+                else:
+                    value = -1.0 * discount
             else:
-                value = -1.0 # Loss
+                p1 = game.board.players[0]
+                player_margin = draw_margin if active_id == p1.playerID else -draw_margin
+                # Scale by 0.8 so that reaching the goal (1.0) is strictly superior
+                value = (0.8 * player_margin) * discount
 
             data.append((state_tensor, policy_probs, value))
 
@@ -232,9 +253,8 @@ def train(model, dataset_data, epochs=20, batch_size=32, lr=0.001):
             # Forward pass
             log_policies, values = model(states)
 
-            # Loss calculations
             # F.kl_div(log_policies, target_policies) is perfect for policy loss
-            policy_loss = -torch.mean(torch.sum(target_policies * log_policies, dim=1))
+            policy_loss = F.kl_div(log_policies, target_policies, reduction='batchmean')
             value_loss = F.mse_loss(values, target_values)
             total_loss = policy_loss + value_loss
 
@@ -273,7 +293,7 @@ def save_training_data(data, filepath="training_data.pt"):
 def load_training_data(filepath="training_data.pt"):
     """Loads previously saved training data from disk."""
     try:
-        data = torch.load(filepath)
+        data = torch.load(filepath, weights_only=False)
         print(f"Successfully loaded {len(data)} training samples from {filepath}")
         return data
     except FileNotFoundError:
@@ -306,18 +326,19 @@ def evaluate_models(candidate_model, best_model, games=20):
     Pits the candidate model against the best model.
     Returns the number of games won by the candidate model.
     """
-    from evaluate_model import AlphaZeroAgent
+    from quoridor.ai.alphazero_mcts import AlphaZeroAgent
     
     print(f"\n--- Evaluating Candidate Model vs Best Model ({games} games) ---")
     
-    # 50 searches is usually a good balance of speed and strength for evaluation
-    candidate_agent = AlphaZeroAgent(candidate_model, num_searches=50)
+    # 200 searches provides an accurate and reliable evaluation matching self-play strength
+    candidate_agent = AlphaZeroAgent(candidate_model, num_searches=200)
     candidate_agent.name = "Candidate Model"
     
-    best_agent = AlphaZeroAgent(best_model, num_searches=50)
+    best_agent = AlphaZeroAgent(best_model, num_searches=200)
     best_agent.name = "Best Model"
     
     candidate_wins = 0
+    candidate_losses = 0
     draws = 0
     
     for i in range(games):
@@ -328,20 +349,24 @@ def evaluate_models(candidate_model, best_model, games=20):
             res = play_match(candidate_agent, best_agent, game, verbose=False)
             if res == 1:
                 candidate_wins += 1
+            elif res == -1:
+                candidate_losses += 1
             elif res == 0:
                 draws += 1
         else:
             res = play_match(best_agent, candidate_agent, game, verbose=False)
             if res == -1:
                 candidate_wins += 1
+            elif res == 1:
+                candidate_losses += 1
             elif res == 0:
                 draws += 1
                 
         print(f"Eval Game {i+1}/{games} finished. Candidate total wins: {candidate_wins}")
         
-    return candidate_wins
+    return candidate_wins, candidate_losses, draws
 
-def train_alphaZero_style(filepath="quoridor_model.pth", training_data=None, data_it=100, evaluation_it=20, exp_moves=10, epoch=20, batch_size=32, lr=0.001, max_data_size=50000) -> list:
+def train_alphaZero_style(filepath="quoridor_model.pth", training_data=None, data_it=100, evaluation_it=20, exp_moves=10, epoch=20, batch_size=32, lr=0.001, max_data_size=50000, generation=0) -> list:
     """Trains the network AlphaZero-style via self-play, then updates the model.
 
     The model plays games against itself to generate training data. It then trains 
@@ -371,9 +396,11 @@ def train_alphaZero_style(filepath="quoridor_model.pth", training_data=None, dat
 
     # 1. Initialize Model                                                      
     best_model = load_model(filepath)
+
     
-    # 2. Collect training data
-    new_data = collect_self_play_data(num_games=data_it, mcts_searches=400, is_alphazero=True, model=best_model, exp_moves=exp_moves)
+    # 2. Collect training data (now using parallel processes!)
+    # Reduced searches from 2000 to 200 to significantly speed up generation
+    new_data = collect_self_play_data_multiprocess(num_games=data_it, mcts_searches=200, model=best_model, exp_moves=exp_moves, num_workers=11)
     training_data.extend(new_data)
     
     # Enforce maximum replay buffer size (keep only the newest data)
@@ -383,25 +410,78 @@ def train_alphaZero_style(filepath="quoridor_model.pth", training_data=None, dat
     else:
         print(f"Current replay buffer size: {len(training_data)} samples.")
     
+    # Save the updated replay buffer immediately so data is NEVER lost
+    save_training_data(training_data, filepath="latest_replay_buffer.pt")
+    print("Replay buffer checkpoint saved to latest_replay_buffer.pt.")
+
     # 3. Train the new model
     candidate_model = copy.deepcopy(best_model)
     train(candidate_model, training_data, epochs=epoch, batch_size=batch_size, lr=lr)
 
+    # Save candidate model checkpoint to disk before evaluation
+    torch.save(candidate_model.state_dict(), "candidate_model.pth")
+    print("Candidate model checkpoint saved to candidate_model.pth.")
+
     # 4. Evaluate the two models
-    candidate_wins = evaluate_models(candidate_model, best_model, games=evaluation_it)
+    try:
+        candidate_wins, losses, draws = evaluate_models(candidate_model, best_model, games=evaluation_it)
+    except Exception as e:
+        print(f"Evaluation error: {e}. Keeping current champion and preserving training data.")
+        import traceback
+        traceback.print_exc()
+        candidate_wins, losses, draws = 0, evaluation_it, 0
     
-    # AlphaZero rule: Candidate must win a clear majority (e.g., > 55%) to replace the old model
-    win_threshold = evaluation_it * 0.55
-    if candidate_wins > win_threshold:
-        print(f"New model accepted! Wins: {candidate_wins}/{evaluation_it}")
+    # AlphaZero model gating: The candidate must win at least 55% of games to replace the champion.
+    # This prevents catastrophic policy degradation and ensures monotonic improvement.
+    win_threshold = int(math.ceil(evaluation_it * 0.55))
+    status = "Rejected"
+    if candidate_wins >= win_threshold:
+        print(f"New model accepted! Wins: {candidate_wins}/{evaluation_it} (Threshold: {win_threshold})")
+        status = "Accepted"
         best_model = candidate_model
         # Save the new best model to disk
         torch.save(best_model.state_dict(), filepath)
         print(f"New best model saved to {filepath}")
     else:
-        print(f"New model rejected. Wins: {candidate_wins}/{evaluation_it}. Keeping old model.")
+        print(f"New model rejected. Wins: {candidate_wins}/{evaluation_it} (Threshold: {win_threshold}). Keeping old champion.")
+
+    with open("evaluation_log.txt", "a") as f:
+        f.write(f"Generation {generation}: {status} (Wins: {candidate_wins}, Losses: {losses}, Draws: {draws})\n")
 
     return training_data
+
+def generate_more_mcts_training_data(iteration=5, matches=500):
+    iteration_durations = []
+    data = []
+    for i in range(matches):
+        iteration_time_start = time.time()
+
+        print(f"\n========== ITERATION {i+1}/{iteration} ==========")
+        # Calculate and print ETA if we have previous data
+        if iteration_durations:
+            avg_duration = sum(iteration_durations) / len(iteration_durations)
+            iterations_remaining = iteration - i
+            eta_seconds = avg_duration * iterations_remaining
+            eta_hours = int(eta_seconds // 3600)
+            eta_minutes = int((eta_seconds % 3600) // 60)
+            print(f"Estimated Time Remaining: ~{eta_hours}h {eta_minutes}m")
+
+        new_data = collect_self_play_data(num_games=iteration, mcts_searches=6000, model=None, exp_moves=30)
+        data.extend(new_data)
+
+        iteration_time_end = time.time()
+        iteration_durations.append(iteration_time_end - iteration_time_start)
+
+    return data
+
+
+        
+
+
+        
+
+
+
             
 if __name__ == "__main__":
     # Example usage for continuous AlphaZero training loop:
@@ -417,38 +497,72 @@ if __name__ == "__main__":
     #         evaluation_it=10,    # 10 games to evaluate
     #         exp_moves=10
     #     )
-    data = train_from_scratch()
 
-    save_training_data(data, filepath="training_data.pt")
+
+    if os.path.exists("quoridor_model.pth") and os.path.exists("latest_replay_buffer.pt"):
+        print("\n--- Resuming from previous training session ---")
+        data = load_training_data("latest_replay_buffer.pt")
+    else:
+        print("\n--- Starting fresh: Pre-training on synthetic data ---")
+        data = load_training_data("merged_training_data.pt")
+        model = QuoridorNet(board_size=BOARD_SIZE, input_channels=NUM_CHANNELS).to(DEVICE) 
+        train(model, data, epochs=5, batch_size=256, lr=0.001)
+        torch.save(model.state_dict(), "quoridor_model.pth")
+        
+        # Retain a reservoir of synthetic data in the replay buffer to prevent catastrophic forgetting
+        random.shuffle(data)
+        data = data
+        print(f"Retained {len(data)} synthetic samples in replay buffer to anchor self-play training.")
+
+    # generate_more_mcts_training_data is removed here because it uses Original MCTS (no model)
+    # and takes weeks to finish. We jump straight to AlphaZero training!
     
-
-    import time
-    epoch = 5
-    batch_size = 64
+    epoch = 3
+    batch_size = 256
     os.makedirs("../models", exist_ok=True)
     
+    start_generation = 0
+    if os.path.exists("../models"):
+        existing_models = os.listdir("../models")
+        gen_numbers = []
+        for file in existing_models:
+            if file.startswith("quoridor_model_gen_") and file.endswith(".pth"):
+                try:
+                    gen_num = int(file.replace("quoridor_model_gen_", "").replace(".pth", ""))
+                    gen_numbers.append(gen_num)
+                except ValueError:
+                    pass
+        if gen_numbers:
+            start_generation = max(gen_numbers)
+            print(f"Detected previous models. Resuming from Generation {start_generation + 1}!")
+
     total_generations = 100
     gen_durations = []
     
-    for generation in range(total_generations):
+    for generation in range(start_generation, start_generation + total_generations):
         gen_start_time = time.time()
-        print(f"\n========== GENERATION {generation+1}/{total_generations} ==========")
+        print(f"\n========== GENERATION {generation+1}/{start_generation + total_generations} ==========")
         
         # Calculate and print ETA if we have previous data
         if gen_durations:
             avg_duration = sum(gen_durations) / len(gen_durations)
-            gens_remaining = total_generations - generation
+            gens_remaining = (start_generation + total_generations) - generation
             eta_seconds = avg_duration * gens_remaining
             eta_hours = int(eta_seconds // 3600)
             eta_minutes = int((eta_seconds % 3600) // 60)
             print(f"Estimated Time Remaining: ~{eta_hours}h {eta_minutes}m")
-            
-        data = train_alphaZero_style(filepath="quoridor_model.pth", training_data=data, data_it=50, evaluation_it=20, exp_moves=30, epoch=epoch, batch_size=batch_size, lr=0.001, max_data_size=50000)
+        
+
+        data = train_alphaZero_style(filepath="quoridor_model.pth", training_data=data, data_it=550, evaluation_it=20, exp_moves=10, epoch=epoch, batch_size=batch_size, lr=0.001, max_data_size=140000, generation=generation+1)
         
         # Save a backup for this generation
         backup_path = f"../models/quoridor_model_gen_{generation+1}.pth"
         shutil.copy("quoridor_model.pth", backup_path)
         print(f"Generation {generation+1} model backed up to {backup_path}")
+        
+        # Save the current state of the replay buffer
+        save_training_data(data, filepath="latest_replay_buffer.pt")
+        print(f"Replay buffer saved. You can safely stop and resume training now.")
         
         gen_end_time = time.time()
         gen_durations.append(gen_end_time - gen_start_time)
@@ -456,6 +570,3 @@ if __name__ == "__main__":
         # Keep only the last 5 generations for the moving average to adapt to batch size changes
         if len(gen_durations) > 5:
             gen_durations.pop(0)
-            
-        if generation < 5:
-            batch_size *= 2

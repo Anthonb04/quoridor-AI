@@ -3,7 +3,7 @@ import numpy as np
 
 def apply_discount(filepath="training_data.pt", out_filepath="training_data_discounted.pt"):
     try:
-        data = torch.load(filepath)
+        data = torch.load(filepath, weights_only=False)
         print(f"Loaded {len(data)} samples from {filepath}")
     except FileNotFoundError:
         print(f"Could not find {filepath}")
@@ -37,25 +37,31 @@ def apply_discount(filepath="training_data.pt", out_filepath="training_data_disc
 
     print(f"Detected {len(games)} individual games.")
 
-    # Apply discount
-    new_data = []
-    for game in games:
-        total_moves = len(game)
-        for turn_index, (state, policy, value) in enumerate(game):
-            # value is currently exactly 1.0, -1.0, or 0.0
-            if value != 0.0:
-                # Determine sign
-                sign = 1.0 if value > 0 else -1.0
-                # Calculate discounted magnitude
-                discount = 0.99 ** (total_moves - turn_index - 1)
-                new_value = sign * discount
-            else:
-                new_value = 0.0
-            
-            new_data.append((state, policy, new_value))
+    if len(games) == 100:
 
-    torch.save(new_data, out_filepath)
-    print(f"Saved {len(new_data)} discounted samples to {out_filepath}")
+
+        # Apply discount
+        new_data = []
+        for game in games:
+            total_moves = len(game)
+            for turn_index, (state, policy, value) in enumerate(game):
+                # value is currently exactly 1.0, -1.0, or 0.0
+                if value != 0.0:
+                    # Determine sign
+                    sign = 1.0 if value > 0 else -1.0
+                    # Calculate discounted magnitude
+                    discount = 0.99 ** (total_moves - turn_index - 1)
+                    new_value = sign * discount
+                else:
+                    new_value = 0.0
+                
+                new_data.append((state, policy, new_value))
+
+        torch.save(new_data, out_filepath)
+        print(f"Saved {len(new_data)} discounted samples to {out_filepath}")
+
+    else:
+        print("Didn't find all the games")
 
 if __name__ == "__main__":
     apply_discount("training_data.pt", "training_data.pt")

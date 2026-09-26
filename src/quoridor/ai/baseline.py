@@ -2,6 +2,8 @@
 Baseline agents for Quoridor to benchmark your AI model against.
 Compatible with your game implementation.
 """
+from torch import clone
+from numpy import polynomial
 import random
 from ..boardTypes import Direction, WallOrientation, Symbol
 from .Monto_Carlos_tree_search import MCTS
@@ -9,6 +11,7 @@ from .mcts_multiprocess import MCTS_multiprocess
 import numpy as np
 import sys
 import time
+import math
 
 class BaselineAgent:
     """Base class for baseline agents"""
@@ -72,6 +75,119 @@ class MCTS_multiprocessAgent(BaselineAgent):
             orientation, x, y = action
             return ('wall', x, y, orientation)
         return None
+
+class RolloutMCTSNode:
+    """Node in a rollout-based MCTS tree."""
+    def __init__(self, state, parent=None, action_taken=None):
+        self.state = state
+        self.parent = parent
+        self.action_taken = action_taken
+        self.children = []
+        self.unexplored_moves = state.get_valid_moves()
+        self.visit_count = 0
+        self.value_sum = 0.0
+
+    def is_fully_expanded(self):
+        return len(self.unexplored_moves) == 0 and len(self.children) > 0
+
+    def select(self, C=1.41):
+        best_child = None
+        best_ucb = -np.inf
+        log_parent = math.log(max(1, self.visit_count))
+        for child in self.children:
+            if child.visit_count == 0:
+                return child
+            # Child value_sum is from next player perspective -> invert
+            q_value = 1.0 - (child.value_sum / child.visit_count)
+            ucb = q_value + C * math.sqrt(log_parent / child.visit_count)
+            if ucb > best_ucb:
+                best_ucb = ucb
+                best_child = child
+        return best_child
+
+    def expand(self):
+        if not self.unexplored_moves:
+            return self
+        action = self.unexplored_moves.pop(random.randrange(len(self.unexplored_moves)))
+        child_state = self.state.clone()
+        try:
+            if isinstance(action, Direction):
+                child_state.move_player(action)
+            elif isinstance(action, tuple) and len(action) == 3:
+                child_state.place_wall(action[1], action[2], action[0])
+            child_state.next_turn()
+        except Exception:
+            return self
+        child = RolloutMCTSNode(child_state, parent=self, action_taken=action)
+        self.children.append(child)
+        return child
+
+    def simulate(self, rollout_agent, max_depth=25):
+        val, is_term = self.state.get_value_and_terminated()
+        if is_term:
+            return val
+        sim_state = self.state.clone()
+        sim_state.max_turns = sim_state.turn_count + max_depth
+        while not sim_state.game_over():
+            action_tuple = rollout_agent.select_action(sim_state)
+            if action_tuple is None:
+                break
+            if action_tuple[0] == 'move':
+                sim_state.move_player(action_tuple[1])
+            elif action_tuple[0] == 'wall':
+                sim_state.place_wall(action_tuple[1], action_tuple[2], action_tuple[3])
+            sim_state.next_turn()
+        val, _ = sim_state.get_value_and_terminated()
+        if sim_state.get_current_player().playerID != self.state.get_current_player().playerID:
+            val = 1.0 - val
+        return val
+
+    def backpropagate(self, value):
+        curr = self
+        v = value
+        while curr is not None:
+            curr.value_sum += v
+            curr.visit_count += 1
+            v = 1.0 - v
+            curr = curr.parent
+
+class RolloutMCTSAgent(BaselineAgent):
+    """
+    Monte Carlo Tree Search agent that uses any heuristic agent (TryToBeSmart,
+    ShortestPath, Random, etc.) as its simulation rollout policy.
+    """
+    def __init__(self, simulation_agent, num_searches=50, max_rollout_depth=25, C=1.41, name=None):
+        agent_name = name or f"MCTS ({num_searches}) [{simulation_agent.name}]"
+        super().__init__(agent_name)
+        self.simulation_agent = simulation_agent
+        self.num_searches = num_searches
+        self.max_rollout_depth = max_rollout_depth
+        self.C = C
+
+    def select_action(self, game_instance):
+        root = RolloutMCTSNode(state=game_instance.clone())
+        for _ in range(self.num_searches):
+            node = root
+            while node.is_fully_expanded() and len(node.children) > 0:
+                node = node.select(self.C)
+            val, is_term = node.state.get_value_and_terminated()
+            if not is_term:
+                if len(node.unexplored_moves) > 0:
+                    node = node.expand()
+                val = node.simulate(self.simulation_agent, max_depth=self.max_rollout_depth)
+            node.backpropagate(val)
+            
+        if not root.children:
+            return self.simulation_agent.select_action(game_instance)
+            
+        best_child = max(root.children, key=lambda c: c.visit_count)
+        action = best_child.action_taken
+        if isinstance(action, Direction):
+            return ('move', action)
+        elif isinstance(action, tuple) and len(action) == 3:
+            return ('wall', action[1], action[2], action[0])
+        return None
+
 
 class ShortestPathAgent(BaselineAgent):
     """
@@ -251,7 +367,56 @@ class TryToBeSmartAgent(BaselineAgent):
         player_dist = cloned_game.shortest_path_to_win(player)
         opponent_dist = cloned_game.shortest_path_to_win(opponent)
 
-        if (opponent_dist - player_dist > 2 or player.walls > 3 and opponent_dist < 3) and player.walls > 0:
+        if (player_dist - opponent_dist > 2 or player.walls > 3 and opponent_dist < 3) and player.walls > 0:
+            array_of_moves = cloned_game.add_new_dist_to_wall_placement(cloned_game.all_valid_optimal_wall_placements())
+            if len(array_of_moves) > 0:
+                max_dist = -1
+                moves = []
+                for move in array_of_moves:
+                    if move[0] > max_dist:
+                        max_dist = move[0]
+                        moves = [move[1]]
+                    elif move[0] == max_dist:
+                        moves.append(move[1])
+                
+                if len(moves) > 0:
+                    move = random.choice(moves)
+                    return ["wall"] + [move[1], move[2],move[0]]
+                
+        if player_dist - opponent_dist > 2 and player.walls > 0:
+            array_of_moves = cloned_game.all_valid_stop_opponent_longer_dist()
+            if len(array_of_moves) > 0:
+                move = list(min(array_of_moves, key=lambda x: x[0])[1])
+                return ["wall"] + [move[1], move[2],move[0]]
+            
+        return ["move", random.choice(cloned_game.shortest_path_to_win_next_move_array(player))]
+
+class TryToBeSmartAgentWithRandomBlocking(BaselineAgent):
+    """Agent tries to play smart but blocks randomly when it helps"""
+    def __init__(self):
+        super().__init__("TryToBeSmartWithRandomBlocking")
+
+    def select_action(self, game_instance):
+        cloned_game = game_instance.clone()
+        player = cloned_game.get_current_player()
+        opponent_idx = (cloned_game.currentPlayerIndex + 1) % 2
+        opponent = cloned_game.board.players[opponent_idx]
+
+        player_dist = cloned_game.shortest_path_to_win(player)
+        opponent_dist = cloned_game.shortest_path_to_win(opponent)
+        
+        
+        # blocking move if leading randomly
+        if player.walls > 0 and random.random() < 0.3 and cloned_game.turn_count >= 6 and cloned_game.turn_count <= 10:
+            array_of_moves = cloned_game.add_new_dist_to_wall_placement(cloned_game.all_valid_optimal_wall_placements())
+            if len(array_of_moves) > 0:
+                move = list(random.choice(array_of_moves))[1]
+                return ["wall"] + [move[1], move[2], move[0]]
+
+        
+            
+
+        if (player_dist - opponent_dist > 2 or player.walls > 3 and opponent_dist < 3) and player.walls > 0:
             array_of_moves = cloned_game.add_new_dist_to_wall_placement(cloned_game.all_valid_optimal_wall_placements())
             if len(array_of_moves) > 0:
                 max_dist = -1
@@ -383,7 +548,7 @@ def play_match(agent1, agent2, game_instance, verbose=False, display_Board=False
         return -1
 
 
-def benchmark_against_baselines(your_agent, num_games=20, board_size=9, verbose=False):
+def benchmark_against_baselines(your_agent, num_games=20, board_size=9, verbose=False, baselines=None):
     """
     Benchmark your AI against all baseline agents.
     
@@ -392,19 +557,22 @@ def benchmark_against_baselines(your_agent, num_games=20, board_size=9, verbose=
         num_games: Number of games to play against each baseline
         board_size: Size of the board
         verbose: Print detailed game info
+        baselines: Optional list of agents to test against (defaults to standard baselines)
     
     Returns:
         Dictionary with win rates against each baseline
     """
     from ..game import Game  # Import your game class
     
-    baselines = [
-        #RandomAgent(),
-        ShortestPathAgent(),
-        ShortestPathWithBlockingAgent(wall_probability=0.2),
-        ShortestPathWithBlockingAgent(wall_probability=0.4),
-        TryToBeSmartAgent(),
-    ]
+    if baselines is None:
+        baselines = [
+            RandomAgent(),
+            ShortestPathAgent(),
+            ShortestPathWithBlockingAgent(wall_probability=0.2),
+            ShortestPathWithBlockingAgent(wall_probability=0.4),
+            TryToBeSmartAgent(),
+            TryToBeSmartAgentWithRandomBlocking(),
+        ]
     
     results = {}
     
@@ -469,41 +637,29 @@ if __name__ == "__main__":
     
     # MCTS Agent setup
     game = Game(BOARD_SIZE, BOARD_SIZE, 20, 2, max_turns=100)
-    args1 = {
+    """args = {
         'C': 1.41,
-        'num_searches': 2600,
-        'depth_limit': 50,
-        'verbose': True,
-        #'num_threads': 8
-        'random_c': 0.9
-    }
-    args2 = {
-        'C': 1.41,
-        'num_searches': 4000,
-        'depth_limit': 50,
+        'num_searches': 1000,
+        'depth_limit': 100,
         'verbose': False,
-        #'num_threads': 8
-        'random_c': 0.9
-    }
+        'random_c': 0.99,
+        'add_noise': False,
+        'dirichlet_alpha': 0.3
+    }"""
     #mcts_agent = MCTSAgent(game, args)
-
-    # Play test games
-    print("=" * 81)
-    print("mcts multiprocess_agent vs multiprocess_agent (10 games) where num_searches is increased by 200 each time:")
-    print("=" * 81)
-    for i in range(10):
-        print("multiprocess_agent1, Num_searches:", args1["num_searches"])
-        print("multiprocess_agent2, Num_searches:", args2["num_searches"])
-        mcts_multiprocess_agent1 = MCTS_multiprocessAgent(game, args1)
-        mcts_multiprocess_agent2 = MCTS_multiprocessAgent(game, args2)
-        game_instance = Game(BOARD_SIZE, BOARD_SIZE, 20, 2, max_turns=100)
-        result = play_match(mcts_multiprocess_agent1, mcts_multiprocess_agent2, game_instance, verbose=False, display_Board=True)
-        winner = "multiprocess_agent1" if result == 1 else "multiprocess_agent2" if result == -1 else "Draw"
-        print(f"  Game {i+1}: {winner} wins")
-        args1["num_searches"] += 1000
     
     print("\n" + "=" * 60)
     print("Full benchmark: MCTS agent vs all baselines")
     print("=" * 60)
-    benchmark_against_baselines(MCTS_multiprocessAgent(game, args2), num_games=10, board_size=BOARD_SIZE)
+
+    baselines = [
+            #RandomAgent(),
+            #ShortestPathAgent(),
+            #ShortestPathWithBlockingAgent(wall_probability=0.2),
+            #ShortestPathWithBlockingAgent(wall_probability=0.4),
+            TryToBeSmartAgent(),
+        ]
+    # benchmark_against_baselines(MCTS_multiprocessAgent(game, args), num_games=2, board_size=BOARD_SIZE, baselines=baselines)
+    # benchmark_against_baselines(TryToBeSmartAgent(), num_games=2, board_size=BOARD_SIZE, baselines=baselines)
+    play_match(TryToBeSmartAgentWithRandomBlocking(), TryToBeSmartAgent(), game, display_Board=True)
 
