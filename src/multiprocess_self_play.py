@@ -18,8 +18,10 @@ def self_play_worker(worker_id, num_games, mcts_searches, model_state_dict, exp_
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     
-    # 1. Initialize model for this specific worker
-    model = QuoridorNet(board_size=9, input_channels=6).to(device)
+    # 1. Initialize model for this specific worker (auto-detect channels & SE)
+    in_channels = model_state_dict['conv_input.weight'].shape[1]
+    has_se = any('se.' in k for k in model_state_dict.keys())
+    model = QuoridorNet(board_size=9, input_channels=in_channels, use_se=has_se).to(device)
     model.load_state_dict(model_state_dict)
     model.eval()
 
@@ -42,7 +44,7 @@ def self_play_worker(worker_id, num_games, mcts_searches, model_state_dict, exp_
         game_history = []
         
         while not game.game_over():
-            state_tensor = state_to_tensor(game)
+            state_tensor = state_to_tensor(game, num_channels=in_channels)
             active_player = game.get_current_player()
             active_id = active_player.playerID
 
@@ -151,11 +153,15 @@ def eval_match_worker(worker_id, num_games, candidate_state_dict, best_state_dic
     
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     
-    cand_model = QuoridorNet(board_size=9, input_channels=6).to(device)
+    cand_channels = candidate_state_dict['conv_input.weight'].shape[1]
+    cand_se = any('se.' in k for k in candidate_state_dict.keys())
+    cand_model = QuoridorNet(board_size=9, input_channels=cand_channels, use_se=cand_se).to(device)
     cand_model.load_state_dict(candidate_state_dict)
     cand_model.eval()
     
-    best_model = QuoridorNet(board_size=9, input_channels=6).to(device)
+    best_channels = best_state_dict['conv_input.weight'].shape[1]
+    best_se = any('se.' in k for k in best_state_dict.keys())
+    best_model = QuoridorNet(board_size=9, input_channels=best_channels, use_se=best_se).to(device)
     best_model.load_state_dict(best_state_dict)
     best_model.eval()
     

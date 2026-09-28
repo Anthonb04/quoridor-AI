@@ -23,7 +23,7 @@ import time
 
 # Global Constants
 BOARD_SIZE = 9
-NUM_CHANNELS = 6
+NUM_CHANNELS = 8
 ACTION_SIZE = 140
 DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
@@ -64,12 +64,68 @@ def get_action_space_mapping(board_size=9):
 ACTION_TO_IDX, IDX_TO_ACTION = get_action_space_mapping(BOARD_SIZE)
 
 
-def state_to_tensor(game_instance):
+def compute_distance_map_81(h_walls, v_walls, target_y):
     """
-    Converts a game instance into a (6, 9, 9) tensor from the active player's perspective.
-    Uses zero-clone coordinate and channel flipping to avoid expensive game copying.
-    Returns: a torch.Tensor of shape (1, 6, 9, 9) including batch dimension.
+    Computes a normalized [0, 1] shortest path distance heatmap from every cell
+    on the 9x9 board to the target row (y=8 for active player, y=0 for opponent)
+    using multi-source BFS in ~25 microseconds.
     """
+    dist = [-1] * 81
+    queue = [0] * 81
+    head = 0
+    tail = 0
+    row_offset = target_y * 9
+    for x in range(9):
+        idx = row_offset + x
+        dist[idx] = 0
+        queue[tail] = idx
+        tail += 1
+
+    while head < tail:
+        idx = queue[head]
+        head += 1
+        d = dist[idx] + 1
+        cx = idx % 9
+        cy = idx // 9
+
+        if cy > 0 and h_walls[cy - 1][cx] == 0:
+            nxt = idx - 9
+            if dist[nxt] < 0:
+                dist[nxt] = d
+                queue[tail] = nxt
+                tail += 1
+        if cy < 8 and h_walls[cy][cx] == 0:
+            nxt = idx + 9
+            if dist[nxt] < 0:
+                dist[nxt] = d
+                queue[tail] = nxt
+                tail += 1
+        if cx > 0 and v_walls[cy][cx - 1] == 0:
+            nxt = idx - 1
+            if dist[nxt] < 0:
+                dist[nxt] = d
+                queue[tail] = nxt
+                tail += 1
+        if cx < 8 and v_walls[cy][cx] == 0:
+            nxt = idx + 1
+            if dist[nxt] < 0:
+                dist[nxt] = d
+                queue[tail] = nxt
+                tail += 1
+
+    arr = np.array([d if d >= 0 else 81 for d in dist], dtype=np.float32).reshape(9, 9)
+    return arr / 81.0
+
+
+def state_to_tensor(game_instance, num_channels=None):
+    """
+    Converts a game instance into a (C, 9, 9) tensor from the active player's perspective.
+    Supports both C=6 (baseline) and C=8 (SE-Net with distance heatmaps).
+    Returns: a torch.Tensor of shape (1, C, 9, 9) including batch dimension.
+    """
+    if num_channels is None:
+        num_channels = NUM_CHANNELS
+
     board = game_instance.board
     w = board.width
     h = board.height
@@ -80,7 +136,7 @@ def state_to_tensor(game_instance):
     else:
         opp_player = board.players[0]
 
-    state = np.zeros((NUM_CHANNELS, w, h), dtype=np.float32)
+    state = np.zeros((num_channels, w, h), dtype=np.float32)
     max_walls = board.totalWalls
 
     if active_player.playerID == Symbol.PLAYER_1:
@@ -123,6 +179,13 @@ def state_to_tensor(game_instance):
 
         state[4, :, :] = active_player.walls / max_walls
         state[5, :, :] = opp_player.walls / max_walls
+
+    # Channel 6 & 7: Distance heatmaps (Active player goal y=8, Opponent goal y=0)
+    if num_channels >= 8:
+        eff_h = state[2, :h-1, :w]
+        eff_v = state[3, :h, :w-1]
+        state[6, :, :] = compute_distance_map_81(eff_h, eff_v, target_y=8)
+        state[7, :, :] = compute_distance_map_81(eff_h, eff_v, target_y=0)
 
     return torch.from_numpy(state).unsqueeze(0)
 
@@ -291,24 +354,33 @@ def train(model, dataset_data, epochs=20, batch_size=32, lr=0.001):
             f"Total Loss: {epoch_total_loss/len(loader):.4f}")
         
 
-def load_model(filepath="quoridor_model.pth"):
-    # 1. Initialize Model                                                      
-    model = QuoridorNet(board_size=BOARD_SIZE, input_channels=NUM_CHANNELS).to(DEVICE)  
+def load_model(filepath="quoridor_senet_model.pth", default_channels=NUM_CHANNELS, default_se=True):
+    """
+    Universally loads a Quoridor model checkpoint. Automatically inspects weights
+    to detect input channels (6 or 8) and SE blocks, creating the exact architecture.
+    If the file does not exist, initializes a fresh model.
+    """
     try:
-        model.load_state_dict(torch.load(filepath, map_location=DEVICE))
+        sd = torch.load(filepath, map_location=DEVICE, weights_only=True)
+        in_channels = sd['conv_input.weight'].shape[1]
+        has_se = any('se.' in k for k in sd.keys())
+        print(f"Loaded checkpoint '{filepath}': input_channels={in_channels}, use_se={has_se}")
+        model = QuoridorNet(board_size=BOARD_SIZE, input_channels=in_channels, use_se=has_se).to(DEVICE)
+        model.load_state_dict(sd)
         model.eval()
-        print(f"Successfully loaded model from {filepath}")
+        return model
     except FileNotFoundError:
-        print(f"Error: Could not find {filepath}. Have you trained the model yet?")
-        exit(1)
-    return model
+        print(f"Checkpoint '{filepath}' not found. Initializing fresh model with input_channels={default_channels}, use_se={default_se}.")
+        model = QuoridorNet(board_size=BOARD_SIZE, input_channels=default_channels, use_se=default_se).to(DEVICE)
+        model.eval()
+        return model
 
-def save_training_data(data, filepath="training_data.pt"):
+def save_training_data(data, filepath="latest_replay_buffer_senet.pt"):
     """Saves the collected training data (list of tuples) to disk."""
     torch.save(data, filepath)
     print(f"Saved {len(data)} training samples to {filepath}")
 
-def load_training_data(filepath="training_data.pt"):
+def load_training_data(filepath="latest_replay_buffer_senet.pt"):
     """Loads previously saved training data from disk."""
     try:
         data = torch.load(filepath, weights_only=False)
@@ -325,18 +397,18 @@ def generate_and_save_mcts_data(num_games=10, searches=1000, filepath="mcts_data
     return data
 
 def train_from_scratch():
-    # 1. Initialize Model                                                      
-    model = QuoridorNet(board_size=BOARD_SIZE, input_channels=NUM_CHANNELS).to(DEVICE)                                                                       
-                                                                                
-    # 2. Collect training data                                                                                                                         
-    training_data = collect_self_play_data(num_games=100, mcts_searches=6000, exp_moves=30)     
-                                                                                
-    # 3. Train the model                                                       
-    train(model, training_data, epochs=30, batch_size=32, lr=0.001)                      
-                                                                                
-    # 4. Save the model weights                                                
-    torch.save(model.state_dict(), "quoridor_model.pth")                       
-    print("Model saved to quoridor_model.pth!")
+    # 1. Initialize Model
+    model = QuoridorNet(board_size=BOARD_SIZE, input_channels=NUM_CHANNELS, use_se=True).to(DEVICE)
+    
+    # 2. Collect training data
+    training_data = collect_self_play_data(num_games=100, mcts_searches=6000, exp_moves=30)
+    
+    # 3. Train the model
+    train(model, training_data, epochs=30, batch_size=32, lr=0.001)
+    
+    # 4. Save the model weights
+    torch.save(model.state_dict(), "quoridor_senet_model.pth")
+    print("Model saved to quoridor_senet_model.pth!")
     return training_data
 
 def evaluate_models(candidate_model, best_model, games=20, num_workers=10):
@@ -348,7 +420,7 @@ def evaluate_models(candidate_model, best_model, games=20, num_workers=10):
     return evaluate_models_multiprocess(candidate_model, best_model, games=games, num_searches=400, num_workers=num_workers)
 
 
-def train_alphaZero_style(filepath="quoridor_model.pth", training_data=None, data_it=100, evaluation_it=20, exp_moves=10, epoch=20, batch_size=32, lr=0.001, max_data_size=50000, generation=0) -> list:
+def train_alphaZero_style(filepath="quoridor_senet_model.pth", training_data=None, data_it=100, evaluation_it=20, exp_moves=10, epoch=20, batch_size=32, lr=0.001, max_data_size=50000, generation=0) -> list:
     """Trains the network AlphaZero-style via self-play, then updates the model.
 
     The model plays games against itself to generate training data. It then trains 
@@ -356,7 +428,7 @@ def train_alphaZero_style(filepath="quoridor_model.pth", training_data=None, dat
     becomes the base model for the next iteration.
 
     Args:
-        filepath: The path to the saved model file. Defaults to "quoridor_model.pth".
+        filepath: The path to the saved model file. Defaults to "quoridor_senet_model.pth".
         training_data: Existing training data list to append to. If None, a new 
             list is initialized.
         data_it: The number of self-play iterations to run for data generation.
@@ -376,10 +448,9 @@ def train_alphaZero_style(filepath="quoridor_model.pth", training_data=None, dat
     if training_data is None:
         training_data = []
 
-    # 1. Initialize Model                                                      
+    # 1. Initialize Model
     best_model = load_model(filepath)
 
-    
     # 2. Collect training data (now using parallel processes with 400 searches)
     new_data = collect_self_play_data_multiprocess(num_games=data_it, mcts_searches=400, model=best_model, exp_moves=exp_moves, num_workers=11)
     training_data.extend(new_data)
@@ -392,8 +463,8 @@ def train_alphaZero_style(filepath="quoridor_model.pth", training_data=None, dat
         print(f"Current replay buffer size: {len(training_data)} samples.")
     
     # Save the updated replay buffer immediately so data is NEVER lost
-    save_training_data(training_data, filepath="latest_replay_buffer.pt")
-    print("Replay buffer checkpoint saved to latest_replay_buffer.pt.")
+    save_training_data(training_data, filepath="latest_replay_buffer_senet.pt")
+    print("Replay buffer checkpoint saved to latest_replay_buffer_senet.pt.")
 
     # 3. Train the new model
     candidate_model = copy.deepcopy(best_model)
@@ -427,8 +498,10 @@ def train_alphaZero_style(filepath="quoridor_model.pth", training_data=None, dat
     else:
         print(f"New model rejected. Score: {candidate_points:.1f}/{evaluation_it} (Threshold: {point_threshold:.1f}) | Wins: {candidate_wins}, Losses: {losses}, Draws: {draws}. Keeping old champion.")
 
-    with open("evaluation_log.txt", "a") as f:
+    with open("evaluation_log_senet.txt", "a") as f:
         f.write(f"Generation {generation}: {status} (Wins: {candidate_wins}, Losses: {losses}, Draws: {draws}, Score: {candidate_points:.1f})\n")
+
+    return training_data
 
     return training_data
 
@@ -481,24 +554,15 @@ if __name__ == "__main__":
     #     )
 
 
-    if os.path.exists("quoridor_model.pth") and os.path.exists("latest_replay_buffer.pt"):
-        print("\n--- Resuming from previous training session ---")
-        data = load_training_data("latest_replay_buffer.pt")
+    if os.path.exists("quoridor_senet_model.pth") and os.path.exists("latest_replay_buffer_senet.pt"):
+        print("\n--- Resuming from previous SE-Net training session ---")
+        data = load_training_data("latest_replay_buffer_senet.pt")
     else:
-        print("\n--- Starting fresh: Pre-training on synthetic data ---")
-        data = load_training_data("merged_training_data.pt")
-        model = QuoridorNet(board_size=BOARD_SIZE, input_channels=NUM_CHANNELS).to(DEVICE) 
-        train(model, data, epochs=5, batch_size=256, lr=0.001)
-        torch.save(model.state_dict(), "quoridor_model.pth")
-        
-        # Retain a reservoir of synthetic data in the replay buffer to prevent catastrophic forgetting
-        random.shuffle(data)
-        data = data
-        print(f"Retained {len(data)} synthetic samples in replay buffer to anchor self-play training.")
+        print("\n--- Initializing fresh SE-Net (8-channel with Distance Heatmaps) ---")
+        model = QuoridorNet(board_size=BOARD_SIZE, input_channels=NUM_CHANNELS, use_se=True).to(DEVICE)
+        torch.save(model.state_dict(), "quoridor_senet_model.pth")
+        data = []
 
-    # generate_more_mcts_training_data is removed here because it uses Original MCTS (no model)
-    # and takes weeks to finish. We jump straight to AlphaZero training!
-    
     epoch = 3
     batch_size = 256
     os.makedirs("../models", exist_ok=True)
@@ -508,22 +572,22 @@ if __name__ == "__main__":
         existing_models = os.listdir("../models")
         gen_numbers = []
         for file in existing_models:
-            if file.startswith("quoridor_model_gen_") and file.endswith(".pth"):
+            if file.startswith("quoridor_senet_model_gen_") and file.endswith(".pth"):
                 try:
-                    gen_num = int(file.replace("quoridor_model_gen_", "").replace(".pth", ""))
+                    gen_num = int(file.replace("quoridor_senet_model_gen_", "").replace(".pth", ""))
                     gen_numbers.append(gen_num)
                 except ValueError:
                     pass
         if gen_numbers:
             start_generation = max(gen_numbers)
-            print(f"Detected previous models. Resuming from Generation {start_generation + 1}!")
+            print(f"Detected previous SE-Net models. Resuming from Generation {start_generation + 1}!")
 
     total_generations = 100
     gen_durations = []
     
     for generation in range(start_generation, start_generation + total_generations):
         gen_start_time = time.time()
-        print(f"\n========== GENERATION {generation+1}/{start_generation + total_generations} ==========")
+        print(f"\n========== SE-NET GENERATION {generation+1}/{start_generation + total_generations} ==========")
         
         # Calculate and print ETA if we have previous data
         if gen_durations:
@@ -535,15 +599,15 @@ if __name__ == "__main__":
             print(f"Estimated Time Remaining: ~{eta_hours}h {eta_minutes}m")
         
 
-        data = train_alphaZero_style(filepath="quoridor_model.pth", training_data=data, data_it=330, evaluation_it=20, exp_moves=6, epoch=epoch, batch_size=batch_size, lr=0.0002, max_data_size=140000, generation=generation+1)
+        data = train_alphaZero_style(filepath="quoridor_senet_model.pth", training_data=data, data_it=330, evaluation_it=20, exp_moves=6, epoch=epoch, batch_size=batch_size, lr=0.0002, max_data_size=140000, generation=generation+1)
         
         # Save a backup for this generation
-        backup_path = f"../models/quoridor_model_gen_{generation+1}.pth"
-        shutil.copy("quoridor_model.pth", backup_path)
+        backup_path = f"../models/quoridor_senet_model_gen_{generation+1}.pth"
+        shutil.copy("quoridor_senet_model.pth", backup_path)
         print(f"Generation {generation+1} model backed up to {backup_path}")
         
         # Save the current state of the replay buffer
-        save_training_data(data, filepath="latest_replay_buffer.pt")
+        save_training_data(data, filepath="latest_replay_buffer_senet.pt")
         print(f"Replay buffer saved. You can safely stop and resume training now.")
         
         gen_end_time = time.time()

@@ -125,6 +125,7 @@ class AlphaZeroMCTS:
         max_depth = self.args.get('depth_limit', 100)
         
         device = next(self.model.parameters()).device if self.model is not None else DEVICE
+        model_channels = getattr(self.model, 'input_channels', None)
         
         for i in range(self.args['num_searches']):
             if verbose and i % max(1, (self.args['num_searches'] // 10)) == 0 and i > 0:
@@ -150,7 +151,7 @@ class AlphaZeroMCTS:
                 if node.is_expanded:
                     value = 0.5
                 else:
-                    state_tensor = state_to_tensor(node.state).to(device, non_blocking=True)
+                    state_tensor = state_to_tensor(node.state, num_channels=model_channels).to(device, non_blocking=True)
                     with torch.inference_mode():
                         log_policies, nn_value = self.model(state_tensor)
                     policy_probs = torch.exp(log_policies).cpu().numpy()[0]
