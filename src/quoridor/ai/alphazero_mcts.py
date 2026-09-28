@@ -150,8 +150,8 @@ class AlphaZeroMCTS:
                 if node.is_expanded:
                     value = 0.5
                 else:
-                    state_tensor = state_to_tensor(node.state).to(device)
-                    with torch.no_grad():
+                    state_tensor = state_to_tensor(node.state).to(device, non_blocking=True)
+                    with torch.inference_mode():
                         log_policies, nn_value = self.model(state_tensor)
                     policy_probs = torch.exp(log_policies).cpu().numpy()[0]
                     # value from tanh in [-1, 1], scale to [0, 1] win probability
@@ -199,7 +199,7 @@ class AlphaZeroAgent(BaselineAgent):
     """
     An agent that uses Neural Network-guided MCTS (AlphaZero style).
     """
-    def __init__(self, model, num_searches=200, exp_moves=4, name=None):
+    def __init__(self, model, num_searches=400, exp_moves=4, name=None):
         agent_name = name or f"AlphaZero MCTS ({num_searches})"
         super().__init__(agent_name)
         self.model = model
@@ -210,8 +210,7 @@ class AlphaZeroAgent(BaselineAgent):
             'depth_limit': 100,
             'verbose': False,
             # No Dirichlet noise during evaluation to measure true strength
-            'add_noise': False,
-            'dirichlet_alpha': 0.3
+            'add_noise': False
         }
 
     def select_action(self, game_instance):

@@ -30,8 +30,7 @@ def self_play_worker(worker_id, num_games, mcts_searches, model_state_dict, exp_
         'depth_limit': 100,
         'verbose': False,  # Keep console clean
         'random_c': 0.99,
-        'add_noise': True,
-        'dirichlet_alpha': 0.3
+        'add_noise': True
     }
     
     mcts = AlphaZeroMCTS(None, model, mcts_args)
@@ -110,7 +109,7 @@ def self_play_worker(worker_id, num_games, mcts_searches, model_state_dict, exp_
             
     return data
 
-def collect_self_play_data_multiprocess(num_games=10, mcts_searches=200, model=None, exp_moves=10, num_workers=8):
+def collect_self_play_data_multiprocess(num_games=10, mcts_searches=400, model=None, exp_moves=10, num_workers=8):
     """
     Spawns multiple processes to generate self-play data in parallel.
     With 8 workers, 50 games are divided so each worker plays ~6 games simultaneously.
@@ -141,3 +140,97 @@ def collect_self_play_data_multiprocess(num_games=10, mcts_searches=200, model=N
         
     print(f"Successfully generated {len(combined_data)} total states from {num_games} parallel games.")
     return combined_data
+
+
+def eval_match_worker(worker_id, num_games, candidate_state_dict, best_state_dict, num_searches, start_offset):
+    """
+    Worker function that plays evaluation matches between candidate and champion models in parallel.
+    """
+    from quoridor.ai.alphazero_mcts import AlphaZeroAgent
+    from quoridor.ai.baseline import play_match
+    
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    
+    cand_model = QuoridorNet(board_size=9, input_channels=6).to(device)
+    cand_model.load_state_dict(candidate_state_dict)
+    cand_model.eval()
+    
+    best_model = QuoridorNet(board_size=9, input_channels=6).to(device)
+    best_model.load_state_dict(best_state_dict)
+    best_model.eval()
+    
+    cand_agent = AlphaZeroAgent(cand_model, num_searches=num_searches)
+    cand_agent.name = "Candidate Model"
+    
+    best_agent = AlphaZeroAgent(best_model, num_searches=num_searches)
+    best_agent.name = "Best Model"
+    
+    cand_wins, losses, draws = 0, 0, 0
+    
+    for i in range(num_games):
+        game = Game(9, 9, 20, 2, max_turns=200)
+        game_num = start_offset + i
+        
+        # Fair turn alternation: alternate starting player (P1 vs P2)
+        if game_num % 2 == 0:
+            res = play_match(cand_agent, best_agent, game, verbose=False)
+            if res == 1:
+                cand_wins += 1
+            elif res == -1:
+                losses += 1
+            else:
+                draws += 1
+        else:
+            res = play_match(best_agent, cand_agent, game, verbose=False)
+            if res == -1:
+                cand_wins += 1
+            elif res == 1:
+                losses += 1
+            else:
+                draws += 1
+                
+        print(f"Eval Worker {worker_id}: Finished Game {i+1}/{num_games} (Match game #{game_num+1})")
+        
+    return cand_wins, losses, draws
+
+
+def evaluate_models_multiprocess(candidate_model, best_model, games=20, num_searches=400, num_workers=10):
+    """
+    Pits candidate_model against best_model using parallel worker processes.
+    Reduces evaluation time by ~10x (from 35 minutes down to ~3 minutes).
+    Returns: (candidate_wins, losses, draws)
+    """
+    actual_workers = min(num_workers, games)
+    print(f"\n--- Evaluating Candidate Model vs Best Model ({games} games using {actual_workers} parallel workers) ---")
+    
+    candidate_model.eval()
+    best_model.eval()
+    candidate_state_dict = {k: v.cpu() for k, v in candidate_model.state_dict().items()}
+    best_state_dict = {k: v.cpu() for k, v in best_model.state_dict().items()}
+    
+    # Evenly divide matches across parallel workers
+    base_games = games // actual_workers
+    extra_games = games % actual_workers
+    worker_games = [base_games + (1 if i < extra_games else 0) for i in range(actual_workers)]
+    
+    start_offsets = []
+    curr = 0
+    for g in worker_games:
+        start_offsets.append(curr)
+        curr += g
+        
+    ctx = mp.get_context('spawn')
+    with ctx.Pool(actual_workers) as pool:
+        args_list = [
+            (i, worker_games[i], candidate_state_dict, best_state_dict, num_searches, start_offsets[i])
+            for i in range(actual_workers)
+        ]
+        results = pool.starmap(eval_match_worker, args_list)
+        
+    total_wins = sum(r[0] for r in results)
+    total_losses = sum(r[1] for r in results)
+    total_draws = sum(r[2] for r in results)
+    
+    print(f"\nParallel Evaluation Complete: Candidate Wins: {total_wins}, Losses: {total_losses}, Draws: {total_draws}")
+    return total_wins, total_losses, total_draws
+

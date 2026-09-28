@@ -684,63 +684,141 @@ class Game:
 
         return list_of_valid_walls_longer_path
     
+    def get_shortest_path_nodes(self, player: Player) -> list[tuple[int, int]] | None:
+        """
+        Returns the sequence of coordinates (x, y) along the shortest path from
+        the player to their winning target using A*. Returns None if no path exists.
+        """
+        target_y_or_x, is_horizontal = self.goal_for_player(player)
+        start_x, start_y = player.x, player.y
+        h_start = abs(target_y_or_x - start_y) if is_horizontal else abs(target_y_or_x - start_x)
+        pq = [(h_start, 0, start_x, start_y)]
+        visited = {(start_x, start_y): 0}
+        parent = {}
+        board = self.board
+        height, width = board.height, board.width
+        h_walls, v_walls = board.horizontalWalls, board.verticalWalls
+
+        while pq:
+            _, g, cx, cy = heapq.heappop(pq)
+            if g > visited[(cx, cy)]:
+                continue
+            if (cy == target_y_or_x) if is_horizontal else (cx == target_y_or_x):
+                path = []
+                curr = (cx, cy)
+                while curr in parent:
+                    path.append(curr)
+                    curr = parent[curr]
+                path.append((start_x, start_y))
+                path.reverse()
+                return path
+
+            ng = g + 1
+            if cy > 0 and h_walls[cy - 1][cx] == 0:
+                nxt = (cx, cy - 1)
+                if nxt not in visited or ng < visited[nxt]:
+                    visited[nxt] = ng
+                    parent[nxt] = (cx, cy)
+                    h = abs(target_y_or_x - (cy - 1)) if is_horizontal else abs(target_y_or_x - cx)
+                    heapq.heappush(pq, (ng + h, ng, cx, cy - 1))
+            if cy < height - 1 and h_walls[cy][cx] == 0:
+                nxt = (cx, cy + 1)
+                if nxt not in visited or ng < visited[nxt]:
+                    visited[nxt] = ng
+                    parent[nxt] = (cx, cy)
+                    h = abs(target_y_or_x - (cy + 1)) if is_horizontal else abs(target_y_or_x - cx)
+                    heapq.heappush(pq, (ng + h, ng, cx, cy + 1))
+            if cx > 0 and v_walls[cy][cx - 1] == 0:
+                nxt = (cx - 1, cy)
+                if nxt not in visited or ng < visited[nxt]:
+                    visited[nxt] = ng
+                    parent[nxt] = (cx, cy)
+                    h = abs(target_y_or_x - cy) if is_horizontal else abs(target_y_or_x - (cx - 1))
+                    heapq.heappush(pq, (ng + h, ng, cx - 1, cy))
+            if cx < width - 1 and v_walls[cy][cx] == 0:
+                nxt = (cx + 1, cy)
+                if nxt not in visited or ng < visited[nxt]:
+                    visited[nxt] = ng
+                    parent[nxt] = (cx, cy)
+                    h = abs(target_y_or_x - cy) if is_horizontal else abs(target_y_or_x - (cx + 1))
+                    heapq.heappush(pq, (ng + h, ng, cx + 1, cy))
+        return None
+
     def all_valid_walls_placement(self):
         """
         Return a list of all valid wall placements for the current player.
-        This optimized version avoids the overhead of the 'place_wall' method
-        by performing checks and state changes manually and iterates more
-        efficiently over possible wall locations.
+        Uses path-caching: precomputes active shortest path edges for all players.
+        Any candidate wall that does not intersect these active paths is guaranteed
+        to leave a winning path open (O(1) instant approval). Full graph validation
+        is only performed on the small fraction of walls that cross an active path.
         """
         if self.get_current_player().walls <= 0:
             return []
 
+        path_edges = set()
+        for player in self.board.players:
+            path = self.get_shortest_path_nodes(player)
+            if path is None:
+                return []
+            for i in range(len(path) - 1):
+                p1 = path[i]
+                p2 = path[i + 1]
+                edge = ((min(p1[0], p2[0]), min(p1[1], p2[1])), (max(p1[0], p2[0]), max(p1[1], p2[1])))
+                path_edges.add(edge)
+
         list_of_valid_walls = []
+        board = self.board
+        height_minus_1 = board.height - 1
+        width_minus_1 = board.width - 1
+        h_walls = board.horizontalWalls
+        v_walls = board.verticalWalls
+
         # Iterate over all possible top-left corners for wall placements
-        for y in range(self.board.height - 1):
-            for x in range(self.board.width - 1):
-                
+        for y in range(height_minus_1):
+            for x in range(width_minus_1):
                 # --- Try placing a HORIZONTAL wall ---
-                # Checks if a wall segment is already occupied.
-                if self.board.horizontalWalls[y][x] == 0 and self.board.horizontalWalls[y][x + 1] == 0 and self.board.verticalWalls[y][x] % 2 == 0:
-                    # NOTE: This does not check for illegal crossing walls as per official Quoridor rules.
-                    # The original place_wall function was also missing this check.
-                    self.board.horizontalWalls[y][x] = 1
-                    self.board.horizontalWalls[y][x + 1] = 2
-                    if self.valid_placed_walls():
+                if h_walls[y][x] == 0 and h_walls[y][x + 1] == 0 and v_walls[y][x] % 2 == 0:
+                    e1 = ((x, y), (x, y + 1))
+                    e2 = ((x + 1, y), (x + 1, y + 1))
+                    if e1 not in path_edges and e2 not in path_edges:
                         list_of_valid_walls.append((WallOrientation.HORIZONTAL, x, y))
-                    self.board.horizontalWalls[y][x] = 0
-                    self.board.horizontalWalls[y][x + 1] = 0
+                    else:
+                        h_walls[y][x] = 1
+                        h_walls[y][x + 1] = 2
+                        if self.valid_placed_walls():
+                            list_of_valid_walls.append((WallOrientation.HORIZONTAL, x, y))
+                        h_walls[y][x] = 0
+                        h_walls[y][x + 1] = 0
 
                 # --- Try placing a VERTICAL wall ---
-                # Checks if a wall segment is already occupied.
-                if self.board.verticalWalls[y][x] == 0 and self.board.verticalWalls[y + 1][x] == 0 and self.board.horizontalWalls[y][x] % 2 == 0:
-                    # NOTE: This does not check for illegal crossing walls as per official Quoridor rules.
-                    self.board.verticalWalls[y][x] = 1
-                    self.board.verticalWalls[y + 1][x] = 2
-                    if self.valid_placed_walls():
+                if v_walls[y][x] == 0 and v_walls[y + 1][x] == 0 and h_walls[y][x] % 2 == 0:
+                    e1 = ((x, y), (x + 1, y))
+                    e2 = ((x, y + 1), (x + 1, y + 1))
+                    if e1 not in path_edges and e2 not in path_edges:
                         list_of_valid_walls.append((WallOrientation.VERTICAL, x, y))
-                    self.board.verticalWalls[y][x] = 0
-                    self.board.verticalWalls[y + 1][x] = 0
-                    
+                    else:
+                        v_walls[y][x] = 1
+                        v_walls[y + 1][x] = 2
+                        if self.valid_placed_walls():
+                            list_of_valid_walls.append((WallOrientation.VERTICAL, x, y))
+                        v_walls[y][x] = 0
+                        v_walls[y + 1][x] = 0
+
         return list_of_valid_walls
-    
+
     def print_all_valid_walls_placement(self):
         for i in self.all_valid_walls_placement():
             print(i)
-    
+
     def valid_placed_walls(self):
         """
-        A wall can not be placed so any player can not reach their winning position. 
-        With other words the orher side!
+        A wall can not be placed so any player can not reach their winning position.
+        Early exits immediately if any player cannot reach the goal.
         """
-        players_that_can_win = []
         for player in self.board.players:
-            players_that_can_win.append(self.shortest_path_to_win(player))
-
-        if -1 in players_that_can_win:
-            return False
-        else:
-            return True
+            if self.shortest_path_to_win(player) == -1:
+                return False
+        return True
             
     def goal_for_player(self, player : Player) -> tuple[int, bool]:
         if player.playerID == Symbol.PLAYER_1:
@@ -779,55 +857,54 @@ class Game:
         Finds the shortest path from (start_x, start_y) to any cell in the target row/column.
         Returns the length of the shortest path, or -1 if no path exists.
         """
-        def heuristic(x, y):
-            if is_horizontal_target:
-                return abs(target_y_or_x - y)
-            else:
-                return abs(target_y_or_x - x)
+        board = self.board
+        height, width = board.height, board.width
+        h_walls, v_walls = board.horizontalWalls, board.verticalWalls
 
-        # The priority queue stores tuples of (f_cost, g_cost, x, y)
-        # f_cost is g_cost + heuristic
-        g_cost_start = 0
-        h_cost_start = heuristic(start_x, start_y)
-        f_cost_start = g_cost_start + h_cost_start
-        
-        # heapq implements a min-heap, so the node with the lowest f_cost is always popped
-        priority_queue = [(f_cost_start, g_cost_start, start_x, start_y)]
-        visited = {}
-        visited[(start_x, start_y)] = g_cost_start
+        h_start = abs(target_y_or_x - start_y) if is_horizontal_target else abs(target_y_or_x - start_x)
+        pq = [(h_start, 0, start_x, start_y)]
+        visited = {(start_x, start_y): 0}
 
-        while priority_queue:
-            _, g_cost, curr_x, curr_y = heapq.heappop(priority_queue)
+        while pq:
+            _, g_cost, curr_x, curr_y = heapq.heappop(pq)
 
             if g_cost > visited[(curr_x, curr_y)]:
                 continue
 
-            if is_horizontal_target:
-                if curr_y == target_y_or_x:
-                    return g_cost
-            else:
-                if curr_x == target_y_or_x:
-                    return g_cost
+            if (curr_y == target_y_or_x) if is_horizontal_target else (curr_x == target_y_or_x):
+                return g_cost
 
-            # Define potential neighbors
-            neighbors = [
-                (curr_x, curr_y - 1, curr_y > 0 and self.board.horizontalWalls[curr_y - 1][curr_x] == 0),  # Up
-                (curr_x, curr_y + 1, curr_y < self.board.height - 1 and self.board.horizontalWalls[curr_y][curr_x] == 0),  # Down
-                (curr_x - 1, curr_y, curr_x > 0 and self.board.verticalWalls[curr_y][curr_x - 1] == 0),  # Left
-                (curr_x + 1, curr_y, curr_x < self.board.width - 1 and self.board.verticalWalls[curr_y][curr_x] == 0)   # Right
-            ]
+            new_g = g_cost + 1
+            # Up
+            if curr_y > 0 and h_walls[curr_y - 1][curr_x] == 0:
+                nxt = (curr_x, curr_y - 1)
+                if nxt not in visited or new_g < visited[nxt]:
+                    visited[nxt] = new_g
+                    h = abs(target_y_or_x - (curr_y - 1)) if is_horizontal_target else abs(target_y_or_x - curr_x)
+                    heapq.heappush(pq, (new_g + h, new_g, curr_x, curr_y - 1))
+            # Down
+            if curr_y < height - 1 and h_walls[curr_y][curr_x] == 0:
+                nxt = (curr_x, curr_y + 1)
+                if nxt not in visited or new_g < visited[nxt]:
+                    visited[nxt] = new_g
+                    h = abs(target_y_or_x - (curr_y + 1)) if is_horizontal_target else abs(target_y_or_x - curr_x)
+                    heapq.heappush(pq, (new_g + h, new_g, curr_x, curr_y + 1))
+            # Left
+            if curr_x > 0 and v_walls[curr_y][curr_x - 1] == 0:
+                nxt = (curr_x - 1, curr_y)
+                if nxt not in visited or new_g < visited[nxt]:
+                    visited[nxt] = new_g
+                    h = abs(target_y_or_x - curr_y) if is_horizontal_target else abs(target_y_or_x - (curr_x - 1))
+                    heapq.heappush(pq, (new_g + h, new_g, curr_x - 1, curr_y))
+            # Right
+            if curr_x < width - 1 and v_walls[curr_y][curr_x] == 0:
+                nxt = (curr_x + 1, curr_y)
+                if nxt not in visited or new_g < visited[nxt]:
+                    visited[nxt] = new_g
+                    h = abs(target_y_or_x - curr_y) if is_horizontal_target else abs(target_y_or_x - (curr_x + 1))
+                    heapq.heappush(pq, (new_g + h, new_g, curr_x + 1, curr_y))
 
-            for next_x, next_y, is_valid in neighbors:
-                if is_valid:
-                    new_g_cost = g_cost + 1
-                    
-                    if (next_x, next_y) not in visited or new_g_cost < visited[(next_x, next_y)]:
-                        visited[(next_x, next_y)] = new_g_cost
-                        h_cost = heuristic(next_x, next_y)
-                        f_cost = new_g_cost + h_cost
-                        heapq.heappush(priority_queue, (f_cost, new_g_cost, next_x, next_y))
-
-        return -1 # No path found    
+        return -1
     
     def shortest_path_to_win_next_move_array(self, player) -> list[Direction]:
         """

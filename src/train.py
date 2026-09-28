@@ -67,45 +67,64 @@ ACTION_TO_IDX, IDX_TO_ACTION = get_action_space_mapping(BOARD_SIZE)
 def state_to_tensor(game_instance):
     """
     Converts a game instance into a (6, 9, 9) tensor from the active player's perspective.
+    Uses zero-clone coordinate and channel flipping to avoid expensive game copying.
     Returns: a torch.Tensor of shape (1, 6, 9, 9) including batch dimension.
     """
-    # 1. Rotate board to the current active player's perspective
-    neutral_state = game_instance.change_perspective()
-    board_size = neutral_state.board.width
+    board = game_instance.board
+    w = board.width
+    h = board.height
+    active_player = game_instance.get_current_player()
 
-    active_player = neutral_state.get_current_player()
-    opponent = None
-    for player in neutral_state.board.players:
-        if player.playerID != active_player.playerID:
-            opponent = player
-            break
+    if board.players[0].playerID == active_player.playerID:
+        opp_player = board.players[1]
+    else:
+        opp_player = board.players[0]
 
-    state = np.zeros((NUM_CHANNELS, board_size, board_size), dtype=np.float32)
+    state = np.zeros((NUM_CHANNELS, w, h), dtype=np.float32)
+    max_walls = board.totalWalls
 
-    # Channel 0: Active player position
-    state[0, active_player.y, active_player.x] = 1.0
+    if active_player.playerID == Symbol.PLAYER_1:
+        # Player 1 perspective (no rotation)
+        state[0, active_player.y, active_player.x] = 1.0
+        state[1, opp_player.y, opp_player.x] = 1.0
 
-    # Channel 1: Opponent position
-    if opponent is not None:
-        state[1, opponent.y, opponent.x] = 1.0
+        # H walls (h-1, w) -> (8, 9)
+        h_arr = np.array(board.horizontalWalls, dtype=np.float32)
+        state[2, :h-1, :w] = h_arr
 
-    # Channel 2: Horizontal Walls (padded to 9x9)
-    h_walls = np.array(neutral_state.board.horizontalWalls, dtype=np.float32)
-    state[2, :board_size-1, :board_size] = h_walls
+        # V walls (h, w-1) -> (9, 8)
+        v_arr = np.array(board.verticalWalls, dtype=np.float32)
+        state[3, :h, :w-1] = v_arr
 
-    # Channel 3: Vertical Walls (padded to 9x9)
-    v_walls = np.array(neutral_state.board.verticalWalls, dtype=np.float32)
-    state[3, :board_size, :board_size-1] = v_walls
+        state[4, :, :] = active_player.walls / max_walls
+        state[5, :, :] = opp_player.walls / max_walls
+    else:
+        # Player 2 perspective (180 degree rotation)
+        state[0, h - 1 - active_player.y, w - 1 - active_player.x] = 1.0
+        state[1, h - 1 - opp_player.y, w - 1 - opp_player.x] = 1.0
 
-    # Channel 4: Active player's remaining walls (normalized)
-    max_walls = neutral_state.board.totalWalls
-    state[4, :, :] = active_player.walls / max_walls
+        # Rotate H walls
+        h_arr = np.array(board.horizontalWalls, dtype=np.float32)
+        h_rot = np.ascontiguousarray(h_arr[::-1, ::-1])
+        mask1 = (h_rot == 1.0)
+        mask2 = (h_rot == 2.0)
+        h_rot[mask1] = 2.0
+        h_rot[mask2] = 1.0
+        state[2, :h-1, :w] = h_rot
 
-    # Channel 5: Opponent's remaining walls (normalized)
-    if opponent is not None:
-        state[5, :, :] = opponent.walls / max_walls
+        # Rotate V walls
+        v_arr = np.array(board.verticalWalls, dtype=np.float32)
+        v_rot = np.ascontiguousarray(v_arr[::-1, ::-1])
+        mask1 = (v_rot == 1.0)
+        mask2 = (v_rot == 2.0)
+        v_rot[mask1] = 2.0
+        v_rot[mask2] = 1.0
+        state[3, :h, :w-1] = v_rot
 
-    return torch.tensor(state, dtype=torch.float32).unsqueeze(0)
+        state[4, :, :] = active_player.walls / max_walls
+        state[5, :, :] = opp_player.walls / max_walls
+
+    return torch.from_numpy(state).unsqueeze(0)
 
 class QuoridorDataset(Dataset):
     """PyTorch Dataset to handle training samples"""
@@ -137,8 +156,7 @@ def collect_self_play_data(num_games=10, mcts_searches=200, is_alphazero=False, 
         'depth_limit': 100,
         'verbose': False,
         'random_c': 0.99,
-        'add_noise': True,
-        'dirichlet_alpha': 0.3
+        'add_noise': True
     }
 
     # Initialize MCTS once outside the loop to avoid leaking multiprocessing pools!
@@ -321,50 +339,14 @@ def train_from_scratch():
     print("Model saved to quoridor_model.pth!")
     return training_data
 
-def evaluate_models(candidate_model, best_model, games=20):
+def evaluate_models(candidate_model, best_model, games=20, num_workers=10):
     """
-    Pits the candidate model against the best model.
-    Returns the number of games won by the candidate model.
+    Pits the candidate model against the best model across parallel workers.
+    Returns the number of games won by the candidate model, losses, and draws.
     """
-    from quoridor.ai.alphazero_mcts import AlphaZeroAgent
-    
-    print(f"\n--- Evaluating Candidate Model vs Best Model ({games} games) ---")
-    
-    # 200 searches provides an accurate and reliable evaluation matching self-play strength
-    candidate_agent = AlphaZeroAgent(candidate_model, num_searches=200)
-    candidate_agent.name = "Candidate Model"
-    
-    best_agent = AlphaZeroAgent(best_model, num_searches=200)
-    best_agent.name = "Best Model"
-    
-    candidate_wins = 0
-    candidate_losses = 0
-    draws = 0
-    
-    for i in range(games):
-        game = Game(BOARD_SIZE, BOARD_SIZE, 20, 2, max_turns=200)
-        
-        # Alternate starting player
-        if i % 2 == 0:
-            res = play_match(candidate_agent, best_agent, game, verbose=False)
-            if res == 1:
-                candidate_wins += 1
-            elif res == -1:
-                candidate_losses += 1
-            elif res == 0:
-                draws += 1
-        else:
-            res = play_match(best_agent, candidate_agent, game, verbose=False)
-            if res == -1:
-                candidate_wins += 1
-            elif res == 1:
-                candidate_losses += 1
-            elif res == 0:
-                draws += 1
-                
-        print(f"Eval Game {i+1}/{games} finished. Candidate total wins: {candidate_wins}")
-        
-    return candidate_wins, candidate_losses, draws
+    from multiprocess_self_play import evaluate_models_multiprocess
+    return evaluate_models_multiprocess(candidate_model, best_model, games=games, num_searches=400, num_workers=num_workers)
+
 
 def train_alphaZero_style(filepath="quoridor_model.pth", training_data=None, data_it=100, evaluation_it=20, exp_moves=10, epoch=20, batch_size=32, lr=0.001, max_data_size=50000, generation=0) -> list:
     """Trains the network AlphaZero-style via self-play, then updates the model.
@@ -398,9 +380,8 @@ def train_alphaZero_style(filepath="quoridor_model.pth", training_data=None, dat
     best_model = load_model(filepath)
 
     
-    # 2. Collect training data (now using parallel processes!)
-    # Reduced searches from 2000 to 200 to significantly speed up generation
-    new_data = collect_self_play_data_multiprocess(num_games=data_it, mcts_searches=200, model=best_model, exp_moves=exp_moves, num_workers=11)
+    # 2. Collect training data (now using parallel processes with 400 searches)
+    new_data = collect_self_play_data_multiprocess(num_games=data_it, mcts_searches=400, model=best_model, exp_moves=exp_moves, num_workers=11)
     training_data.extend(new_data)
     
     # Enforce maximum replay buffer size (keep only the newest data)
@@ -431,22 +412,23 @@ def train_alphaZero_style(filepath="quoridor_model.pth", training_data=None, dat
         traceback.print_exc()
         candidate_wins, losses, draws = 0, evaluation_it, 0
     
-    # AlphaZero model gating: The candidate must win at least 55% of games to replace the champion.
-    # This prevents catastrophic policy degradation and ensures monotonic improvement.
-    win_threshold = int(math.ceil(evaluation_it * 0.55))
+    # AlphaZero model gating: The candidate must score at least 55% of points (draws = 0.5) to replace the champion.
+    # This prevents draws from unfairly penalizing the candidate as full losses.
+    candidate_points = candidate_wins + 0.5 * draws
+    point_threshold = evaluation_it * 0.55
     status = "Rejected"
-    if candidate_wins >= win_threshold:
-        print(f"New model accepted! Wins: {candidate_wins}/{evaluation_it} (Threshold: {win_threshold})")
+    if candidate_points >= point_threshold:
+        print(f"New model accepted! Score: {candidate_points:.1f}/{evaluation_it} (Threshold: {point_threshold:.1f}) | Wins: {candidate_wins}, Losses: {losses}, Draws: {draws}")
         status = "Accepted"
         best_model = candidate_model
         # Save the new best model to disk
         torch.save(best_model.state_dict(), filepath)
         print(f"New best model saved to {filepath}")
     else:
-        print(f"New model rejected. Wins: {candidate_wins}/{evaluation_it} (Threshold: {win_threshold}). Keeping old champion.")
+        print(f"New model rejected. Score: {candidate_points:.1f}/{evaluation_it} (Threshold: {point_threshold:.1f}) | Wins: {candidate_wins}, Losses: {losses}, Draws: {draws}. Keeping old champion.")
 
     with open("evaluation_log.txt", "a") as f:
-        f.write(f"Generation {generation}: {status} (Wins: {candidate_wins}, Losses: {losses}, Draws: {draws})\n")
+        f.write(f"Generation {generation}: {status} (Wins: {candidate_wins}, Losses: {losses}, Draws: {draws}, Score: {candidate_points:.1f})\n")
 
     return training_data
 
@@ -553,7 +535,7 @@ if __name__ == "__main__":
             print(f"Estimated Time Remaining: ~{eta_hours}h {eta_minutes}m")
         
 
-        data = train_alphaZero_style(filepath="quoridor_model.pth", training_data=data, data_it=550, evaluation_it=20, exp_moves=10, epoch=epoch, batch_size=batch_size, lr=0.001, max_data_size=140000, generation=generation+1)
+        data = train_alphaZero_style(filepath="quoridor_model.pth", training_data=data, data_it=330, evaluation_it=20, exp_moves=6, epoch=epoch, batch_size=batch_size, lr=0.0002, max_data_size=140000, generation=generation+1)
         
         # Save a backup for this generation
         backup_path = f"../models/quoridor_model_gen_{generation+1}.pth"

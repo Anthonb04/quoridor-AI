@@ -256,7 +256,7 @@ class OriginalMCTSAgent(BaselineAgent):
             return ('wall', action[1], action[2], action[0])
 
 
-def create_model_agent(filepath, agent_type="alphazero", num_searches=200, exp_moves=4, custom_name=None):
+def create_model_agent(filepath, agent_type="alphazero", num_searches=400, exp_moves=4, custom_name=None):
     """
     Creates an agent (AlphaZero or Raw Policy) from a model checkpoint path.
     """
@@ -304,7 +304,7 @@ def select_model_checkpoint(available_models, prompt="Select model checkpoint:")
     return None
 
 
-def configure_agent(available_models, role="Primary", default_searches=200):
+def configure_agent(available_models, role="Primary", default_searches=400):
     """
     Guides user through:
       Step 1: Select whether to use MCTS search or not (and searches count if MCTS).
@@ -578,7 +578,7 @@ def interactive_menu():
         print("\nNo trained .pth models detected in models/ or src/.")
 
     # 1. Configure Primary Agent
-    primary_agent, primary_model_path = configure_agent(available_models, role="Primary", default_searches=200)
+    primary_agent, primary_model_path = configure_agent(available_models, role="Primary", default_searches=400)
     if not primary_agent:
         return
 
@@ -602,7 +602,7 @@ def interactive_menu():
     opponents = []
 
     if opp_choice == "1":
-        opp_agent, _ = configure_agent(available_models, role="Opponent", default_searches=200)
+        opp_agent, _ = configure_agent(available_models, role="Opponent", default_searches=400)
         if opp_agent:
             opponents = [opp_agent]
 
@@ -616,12 +616,12 @@ def interactive_menu():
         opp_use_mcts = (opp_mcts_choice != "2")
 
         if opp_use_mcts:
-            opp_s_in = input("Number of searches for opponent MCTS (default 200): ").strip()
-            opp_searches = int(opp_s_in) if opp_s_in else 200
+            opp_s_in = input("Number of searches for opponent MCTS (default 400): ").strip()
+            opp_searches = int(opp_s_in) if opp_s_in else 400
             opp_agent_type = "alphazero"
         else:
             opp_agent_type = "raw"
-            opp_searches = 200
+            opp_searches = 400
 
         primary_hash = get_file_hash(primary_model_path) if primary_model_path else None
         seen_hashes = set([primary_hash]) if primary_hash else set()
@@ -703,8 +703,8 @@ def parse_args():
                         help="Evaluate model1 against a specific baseline agent")
     parser.add_argument("--games", type=int, default=10,
                         help="Number of games to play per opponent (default: 10)")
-    parser.add_argument("--searches", type=int, default=200,
-                        help="Number of AlphaZero MCTS searches for primary model (default: 200)")
+    parser.add_argument("--searches", type=int, default=400,
+                        help="Number of AlphaZero MCTS searches for primary model (default: 400)")
     parser.add_argument("--searches2", type=int, default=None,
                         help="Number of AlphaZero MCTS searches for opponent model (defaults to --searches)")
     parser.add_argument("--raw1", action="store_true",
