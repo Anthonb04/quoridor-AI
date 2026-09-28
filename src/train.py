@@ -557,6 +557,24 @@ if __name__ == "__main__":
     if os.path.exists("quoridor_senet_model.pth") and os.path.exists("latest_replay_buffer_senet.pt"):
         print("\n--- Resuming from previous SE-Net training session ---")
         data = load_training_data("latest_replay_buffer_senet.pt")
+    elif os.path.exists("merged_training_data.pt"):
+        raw_data = load_training_data("merged_training_data.pt")
+        if raw_data and raw_data[0][0].shape[1] == NUM_CHANNELS:
+            print("\n--- Starting fresh: Pre-training SE-Net on 8-channel synthetic data ---")
+            data = raw_data
+            model = QuoridorNet(board_size=BOARD_SIZE, input_channels=NUM_CHANNELS, use_se=True).to(DEVICE)
+            train(model, data, epochs=5, batch_size=256, lr=0.001)
+            torch.save(model.state_dict(), "quoridor_senet_model.pth")
+            random.shuffle(data)
+            print(f"Retained {len(data)} synthetic samples in replay buffer to anchor self-play training.")
+        else:
+            ch_count = raw_data[0][0].shape[1] if raw_data else 0
+            print(f"\nNotice: merged_training_data.pt contains {ch_count}-channel data from baseline training.")
+            print(f"To pretrain SE-Net with 8-channel synthetic data, run:")
+            print(f"  python3 src/generate_synthetic_data_with_try_to_be_smart.py")
+            model = QuoridorNet(board_size=BOARD_SIZE, input_channels=NUM_CHANNELS, use_se=True).to(DEVICE)
+            torch.save(model.state_dict(), "quoridor_senet_model.pth")
+            data = []
     else:
         print("\n--- Initializing fresh SE-Net (8-channel with Distance Heatmaps) ---")
         model = QuoridorNet(board_size=BOARD_SIZE, input_channels=NUM_CHANNELS, use_se=True).to(DEVICE)
