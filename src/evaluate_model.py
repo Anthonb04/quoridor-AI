@@ -59,18 +59,22 @@ def resolve_model_path(filepath):
 
 def load_model(filepath="quoridor_model.pth", required=False):
     """
-    Loads a PyTorch QuoridorNet model from the given path.
+    Loads a PyTorch QuoridorNet model from the given path, automatically detecting
+    architecture (input_channels=6 or 8, and presence of Squeeze-and-Excitation blocks).
     """
     resolved_path = resolve_model_path(filepath)
     if not os.path.exists(resolved_path):
         if required:
             print(f"Error: Could not find model at '{filepath}' (searched '{resolved_path}').")
         return None
-    model = QuoridorNet(board_size=BOARD_SIZE, input_channels=NUM_CHANNELS).to(DEVICE)
     try:
-        model.load_state_dict(torch.load(resolved_path, map_location=DEVICE))
+        sd = torch.load(resolved_path, map_location=DEVICE, weights_only=True)
+        in_channels = sd['conv_input.weight'].shape[1]
+        has_se = any('se.' in k for k in sd.keys())
+        model = QuoridorNet(board_size=BOARD_SIZE, input_channels=in_channels, use_se=has_se).to(DEVICE)
+        model.load_state_dict(sd)
         model.eval()
-        print(f"Successfully loaded model from {resolved_path}")
+        print(f"Successfully loaded model from {resolved_path} ({in_channels} channels, SE={has_se})")
         return model
     except Exception as e:
         if required:
@@ -168,11 +172,12 @@ class NeuralNetAgent(BaselineAgent):
         self.model = model
 
     def select_action(self, game_instance):
-        # 1. Get state tensor
-        state_tensor = state_to_tensor(game_instance).to(DEVICE)
+        # 1. Get state tensor matching model's expected channels
+        model_channels = getattr(self.model, 'input_channels', None)
+        state_tensor = state_to_tensor(game_instance, num_channels=model_channels).to(DEVICE)
 
         # 2. Get predictions
-        with torch.no_grad():
+        with torch.inference_mode():
             log_policies, value = self.model(state_tensor)
             policy_probs = torch.exp(log_policies).cpu().numpy()[0]
 
