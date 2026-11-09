@@ -403,7 +403,7 @@ def run_evaluation(primary_agent, opponents, num_games=10, show_board=False):
 
         for i in range(num_games):
             print(f"Match {i+1}/{num_games}... ", end="", flush=True)
-            game = Game(BOARD_SIZE, BOARD_SIZE, 20, 2, 200)
+            game = Game(BOARD_SIZE, BOARD_SIZE, 20, 2, 100)
 
             if i % 2 == 0:
                 # primary_agent is P1, opp is P2
@@ -475,7 +475,7 @@ def play_interactively(agent):
     """
     Play Quoridor in the terminal: Human (Player 1) vs AI (Player 2).
     """
-    quoridor = Game(BOARD_SIZE, BOARD_SIZE, 20, 2, 200)
+    quoridor = Game(BOARD_SIZE, BOARD_SIZE, 20, 2, 100)
 
     print(f"\nYou are Player 1. The AI ({agent.name}) is Player 2.")
     print("Commands:")

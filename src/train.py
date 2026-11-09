@@ -16,9 +16,17 @@ from quoridor.ai.baseline import play_match
 from multiprocess_self_play import collect_self_play_data_multiprocess
 
 import os
+import sys
 import shutil
 import copy
 import time
+
+# Automatically ensure working directory is src/ so relative paths always resolve
+_SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+if os.path.isdir(_SCRIPT_DIR):
+    os.chdir(_SCRIPT_DIR)
+    if _SCRIPT_DIR not in sys.path:
+        sys.path.insert(0, _SCRIPT_DIR)
 
 
 # Global Constants
@@ -420,26 +428,38 @@ def evaluate_models(candidate_model, best_model, games=20, num_workers=10):
     return evaluate_models_multiprocess(candidate_model, best_model, games=games, num_searches=400, num_workers=num_workers)
 
 
-def train_alphaZero_style(filepath="quoridor_senet_model.pth", training_data=None, data_it=100, evaluation_it=20, exp_moves=10, epoch=20, batch_size=32, lr=0.001, max_data_size=50000, generation=0) -> list:
+def evaluate_baseline(candidate_model, baseline_agent_name="TryToBeSmart", games=10, num_workers=10):
+    """
+    Pits the candidate model against a classical baseline (TryToBeSmart) across parallel workers.
+    Returns the number of games won by the candidate model, losses, and draws.
+    """
+    from multiprocess_self_play import evaluate_against_baseline_multiprocess
+    return evaluate_against_baseline_multiprocess(candidate_model, baseline_agent_name=baseline_agent_name, games=games, num_searches=400, num_workers=num_workers)
+
+
+def train_alphaZero_style(filepath="quoridor_senet_model.pth", training_data=None, data_it=100, evaluation_it=20, baseline_eval_it=10, baseline_agent_name="TryToBeSmart", exp_moves=10, epoch=20, batch_size=32, lr=0.001, max_data_size=50000, generation=0) -> list:
     """Trains the network AlphaZero-style via self-play, then updates the model.
 
     The model plays games against itself to generate training data. It then trains 
-    on this new data, evaluates the new weights against the old ones, and the winner 
-    becomes the base model for the next iteration.
+    on this new data, evaluates the new weights against both a classical baseline 
+    (TryToBeSmart) and the previous champion model. It must achieve >= 55% score 
+    against both to be crowned the new champion.
 
     Args:
         filepath: The path to the saved model file. Defaults to "quoridor_senet_model.pth".
         training_data: Existing training data list to append to. If None, a new 
             list is initialized.
         data_it: The number of self-play iterations to run for data generation.
-        evaluation_it: The number of games played to evaluate if the new model 
-            outperforms the old one.
+        evaluation_it: The number of games played against the previous champion.
+        baseline_eval_it: The number of games played against the classical baseline.
+        baseline_agent_name: Name of baseline agent ("TryToBeSmart" or "TryToBeSmartWithRandomBlocking").
         exp_moves: The number of opening moves where exploration (randomness/noise) 
             is enforced.
         epoch: The number of training epochs to run on the newly generated data.
         batch_size: The mini-batch size for the neural network training.
         lr: The learning rate for the optimizer.
         max_data_size: Maximum number of states to keep in the replay buffer.
+        generation: Current generation counter for logging.
 
     Returns:
         - training_data: The updated list of collected training data.
@@ -474,34 +494,59 @@ def train_alphaZero_style(filepath="quoridor_senet_model.pth", training_data=Non
     torch.save(candidate_model.state_dict(), "candidate_model.pth")
     print("Candidate model checkpoint saved to candidate_model.pth.")
 
-    # 4. Evaluate the two models
+    # 4. Two-Stage Model Gating Evaluation:
+    # Candidate must score at least 55% of points (draws = 0.5) against BOTH:
+    # Stage 1: Classical baseline (sanity check)
+    # Stage 2: Current champion / previous model (best_model)
+    # Fail-fast: If candidate fails against the baseline, reject immediately and skip champion matches.
+    log_file = "evaluation_log_senet.txt" if "senet" in filepath else "evaluation_log.txt"
+
+    # --- STAGE 1: Baseline Evaluation (TryToBeSmartAgent) ---
+    baseline_threshold = baseline_eval_it * 0.55
+    print(f"\n--- Stage 1: Evaluating Candidate vs {baseline_agent_name} ({baseline_eval_it} games) ---")
+    try:
+        base_wins, base_losses, base_draws = evaluate_baseline(candidate_model, baseline_agent_name=baseline_agent_name, games=baseline_eval_it)
+    except Exception as e:
+        print(f"Baseline evaluation error: {e}. Keeping current champion.")
+        import traceback
+        traceback.print_exc()
+        base_wins, base_losses, base_draws = 0, baseline_eval_it, 0
+
+    base_points = base_wins + 0.5 * base_draws
+    if base_points < baseline_threshold:
+        print(f"New model rejected (failed baseline)! Score: {base_points:.1f}/{baseline_eval_it} (Threshold: {baseline_threshold:.1f}) | Wins: {base_wins}, Losses: {base_losses}, Draws: {base_draws}. Skipping champion evaluation.")
+        status = f"Rejected (Failed Baseline: {base_points:.1f}/{baseline_eval_it} [{base_wins}W-{base_losses}L-{base_draws}D])"
+        with open(log_file, "a") as f:
+            f.write(f"Generation {generation}: {status}\n")
+        return training_data
+
+    print(f"Stage 1 Passed! Score: {base_points:.1f}/{baseline_eval_it} vs {baseline_agent_name}. Proceeding to Stage 2 (Champion match)...")
+
+    # --- STAGE 2: Champion Evaluation (best_model) ---
+    champ_threshold = evaluation_it * 0.55
+    print(f"\n--- Stage 2: Evaluating Candidate vs Current Champion ({evaluation_it} games) ---")
     try:
         candidate_wins, losses, draws = evaluate_models(candidate_model, best_model, games=evaluation_it)
     except Exception as e:
-        print(f"Evaluation error: {e}. Keeping current champion and preserving training data.")
+        print(f"Champion evaluation error: {e}. Keeping current champion and preserving training data.")
         import traceback
         traceback.print_exc()
         candidate_wins, losses, draws = 0, evaluation_it, 0
-    
-    # AlphaZero model gating: The candidate must score at least 55% of points (draws = 0.5) to replace the champion.
-    # This prevents draws from unfairly penalizing the candidate as full losses.
+
     candidate_points = candidate_wins + 0.5 * draws
-    point_threshold = evaluation_it * 0.55
-    status = "Rejected"
-    if candidate_points >= point_threshold:
-        print(f"New model accepted! Score: {candidate_points:.1f}/{evaluation_it} (Threshold: {point_threshold:.1f}) | Wins: {candidate_wins}, Losses: {losses}, Draws: {draws}")
-        status = "Accepted"
+    if candidate_points >= champ_threshold:
+        print(f"New model accepted! Won both baseline ({base_points:.1f}/{baseline_eval_it}) and champion ({candidate_points:.1f}/{evaluation_it})!")
+        status = f"Accepted (Baseline: {base_points:.1f}/{baseline_eval_it} [{base_wins}W-{base_losses}L-{base_draws}D] | Champion: {candidate_points:.1f}/{evaluation_it} [{candidate_wins}W-{losses}L-{draws}D])"
         best_model = candidate_model
         # Save the new best model to disk
         torch.save(best_model.state_dict(), filepath)
         print(f"New best model saved to {filepath}")
     else:
-        print(f"New model rejected. Score: {candidate_points:.1f}/{evaluation_it} (Threshold: {point_threshold:.1f}) | Wins: {candidate_wins}, Losses: {losses}, Draws: {draws}. Keeping old champion.")
+        print(f"New model rejected (failed champion). Score: {candidate_points:.1f}/{evaluation_it} (Threshold: {champ_threshold:.1f}) | Wins: {candidate_wins}, Losses: {losses}, Draws: {draws}. Keeping old champion.")
+        status = f"Rejected (Failed Champion: Baseline: {base_points:.1f}/{baseline_eval_it} [{base_wins}W-{base_losses}L-{base_draws}D] | Champion: {candidate_points:.1f}/{evaluation_it} [{candidate_wins}W-{losses}L-{draws}D])"
 
-    with open("evaluation_log_senet.txt", "a") as f:
-        f.write(f"Generation {generation}: {status} (Wins: {candidate_wins}, Losses: {losses}, Draws: {draws}, Score: {candidate_points:.1f})\n")
-
-    return training_data
+    with open(log_file, "a") as f:
+        f.write(f"Generation {generation}: {status}\n")
 
     return training_data
 
@@ -617,7 +662,7 @@ if __name__ == "__main__":
             print(f"Estimated Time Remaining: ~{eta_hours}h {eta_minutes}m")
         
 
-        data = train_alphaZero_style(filepath="quoridor_senet_model.pth", training_data=data, data_it=330, evaluation_it=20, exp_moves=6, epoch=epoch, batch_size=batch_size, lr=0.0002, max_data_size=140000, generation=generation+1)
+        data = train_alphaZero_style(filepath="quoridor_senet_model.pth", training_data=data, data_it=330, evaluation_it=20, baseline_eval_it=10, baseline_agent_name="TryToBeSmart", exp_moves=2, epoch=epoch, batch_size=batch_size, lr=0.0002, max_data_size=140000, generation=generation+1)
         
         # Save a backup for this generation
         backup_path = f"../models/quoridor_senet_model_gen_{generation+1}.pth"

@@ -174,7 +174,7 @@ def eval_match_worker(worker_id, num_games, candidate_state_dict, best_state_dic
     cand_wins, losses, draws = 0, 0, 0
     
     for i in range(num_games):
-        game = Game(9, 9, 20, 2, max_turns=200)
+        game = Game(9, 9, 20, 2, max_turns=100)
         game_num = start_offset + i
         
         # Fair turn alternation: alternate starting player (P1 vs P2)
@@ -198,6 +198,96 @@ def eval_match_worker(worker_id, num_games, candidate_state_dict, best_state_dic
         print(f"Eval Worker {worker_id}: Finished Game {i+1}/{num_games} (Match game #{game_num+1})")
         
     return cand_wins, losses, draws
+
+
+def eval_baseline_match_worker(worker_id, num_games, candidate_state_dict, baseline_agent_name, num_searches, start_offset):
+    """
+    Worker function that plays evaluation matches between candidate model and a baseline agent (e.g. TryToBeSmartAgent).
+    """
+    from quoridor.ai.alphazero_mcts import AlphaZeroAgent
+    from quoridor.ai.baseline import play_match, TryToBeSmartAgent, TryToBeSmartAgentWithRandomBlocking
+    
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    
+    cand_channels = candidate_state_dict['conv_input.weight'].shape[1]
+    cand_se = any('se.' in k for k in candidate_state_dict.keys())
+    cand_model = QuoridorNet(board_size=9, input_channels=cand_channels, use_se=cand_se).to(device)
+    cand_model.load_state_dict(candidate_state_dict)
+    cand_model.eval()
+    
+    cand_agent = AlphaZeroAgent(cand_model, num_searches=num_searches)
+    cand_agent.name = "Candidate Model"
+    
+    if baseline_agent_name == "TryToBeSmartWithRandomBlocking":
+        baseline_agent = TryToBeSmartAgentWithRandomBlocking()
+    else:
+        baseline_agent = TryToBeSmartAgent()
+        
+    cand_wins, losses, draws = 0, 0, 0
+    
+    for i in range(num_games):
+        game = Game(9, 9, 20, 2, max_turns=100)
+        game_num = start_offset + i
+        
+        # Fair turn alternation: alternate starting player (P1 vs P2)
+        if game_num % 2 == 0:
+            res = play_match(cand_agent, baseline_agent, game, verbose=False)
+            if res == 1:
+                cand_wins += 1
+            elif res == -1:
+                losses += 1
+            else:
+                draws += 1
+        else:
+            res = play_match(baseline_agent, cand_agent, game, verbose=False)
+            if res == -1:
+                cand_wins += 1
+            elif res == 1:
+                losses += 1
+            else:
+                draws += 1
+                
+        print(f"Baseline Eval Worker {worker_id}: Finished Game {i+1}/{num_games} (Match game #{game_num+1})")
+        
+    return cand_wins, losses, draws
+
+
+def evaluate_against_baseline_multiprocess(candidate_model, baseline_agent_name="TryToBeSmart", games=10, num_searches=400, num_workers=10):
+    """
+    Pits candidate_model against a classical baseline agent across parallel worker processes.
+    Returns: (candidate_wins, losses, draws)
+    """
+    actual_workers = min(num_workers, games)
+    print(f"\n--- Evaluating Candidate Model vs {baseline_agent_name} ({games} games using {actual_workers} parallel workers) ---")
+    
+    candidate_model.eval()
+    candidate_state_dict = {k: v.cpu() for k, v in candidate_model.state_dict().items()}
+    
+    # Evenly divide matches across parallel workers
+    base_games = games // actual_workers
+    extra_games = games % actual_workers
+    worker_games = [base_games + (1 if i < extra_games else 0) for i in range(actual_workers)]
+    
+    start_offsets = []
+    curr = 0
+    for g in worker_games:
+        start_offsets.append(curr)
+        curr += g
+        
+    ctx = mp.get_context('spawn')
+    with ctx.Pool(actual_workers) as pool:
+        args_list = [
+            (i, worker_games[i], candidate_state_dict, baseline_agent_name, num_searches, start_offsets[i])
+            for i in range(actual_workers)
+        ]
+        results = pool.starmap(eval_baseline_match_worker, args_list)
+        
+    total_wins = sum(r[0] for r in results)
+    total_losses = sum(r[1] for r in results)
+    total_draws = sum(r[2] for r in results)
+    
+    print(f"\nParallel Baseline Evaluation Complete: Candidate Wins: {total_wins}, Losses: {total_losses}, Draws: {total_draws}")
+    return total_wins, total_losses, total_draws
 
 
 def evaluate_models_multiprocess(candidate_model, best_model, games=20, num_searches=400, num_workers=10):
