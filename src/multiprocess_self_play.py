@@ -3,6 +3,7 @@ import torch.multiprocessing as mp
 import numpy as np
 import random
 import time
+import traceback
 
 from quoridor.game import Game
 from quoridor.boardTypes import Symbol
@@ -15,110 +16,131 @@ def self_play_worker(worker_id, num_games, mcts_searches, model_state_dict, exp_
     copy of the model to avoid CUDA IPC sharing issues and ensure lock-free 
     parallel inference on the GPU.
     """
-    # Import state_to_tensor locally to avoid any circular import issues
-    from train import state_to_tensor
+    try:
+        # Prevent intra-op thread contention across parallel workers
+        torch.set_num_threads(1)
 
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    
-    # 1. Initialize model for this specific worker (auto-detect channels & SE)
-    in_channels = model_state_dict['conv_input.weight'].shape[1]
-    has_se = any('se.' in k for k in model_state_dict.keys())
-    model = QuoridorNet(board_size=9, input_channels=in_channels, use_se=has_se).to(device)
-    model.load_state_dict(model_state_dict)
-    model.eval()
+        # Import state_to_tensor locally to avoid any circular import issues
+        from train import state_to_tensor
 
-    # 2. Setup MCTS arguments
-    mcts_args = {
-        'C': 1.41,
-        'num_searches': mcts_searches,
-        'depth_limit': 100,
-        'verbose': False,  # Keep console clean
-        'random_c': 0.99,
-        'add_noise': True
-    }
-    
-    mcts = AlphaZeroMCTS(None, model, mcts_args)
-    data = []
-    
-    for game_idx in range(num_games):
-        game = Game(9, 9, 20, 2, max_turns=100)
-        mcts.game = game
-        game_history = []
+        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         
-        while not game.game_over():
-            state_tensor = state_to_tensor(game, num_channels=in_channels)
-            active_player = game.get_current_player()
-            active_id = active_player.playerID
+        # 1. Initialize model for this specific worker (auto-detect channels & SE)
+        in_channels = model_state_dict['conv_input.weight'].shape[1]
+        has_se = any('se.' in k for k in model_state_dict.keys())
+        model = QuoridorNet(board_size=9, input_channels=in_channels, use_se=has_se).to(device)
+        model.load_state_dict(model_state_dict)
+        model.eval()
 
-            # AlphaZero MCTS search from neutral perspective
-            neutral_state = game.change_perspective()
-            policy_probs = mcts.search(neutral_state)
+        # 2. Setup MCTS arguments
+        mcts_args = {
+            'C': 1.41,
+            'num_searches': mcts_searches,
+            'depth_limit': 100,
+            'verbose': False,  # Keep console clean
+            'random_c': 0.99,
+            'add_noise': True
+        }
+        
+        mcts = AlphaZeroMCTS(None, model, mcts_args)
+        data = []
+        
+        for game_idx in range(num_games):
+            game = Game(9, 9, 20, 2, max_turns=100)
+            mcts.game = game
+            game_history = []
             
-            game_history.append((state_tensor, policy_probs, active_id))
+            # Initial turn notification for the dashboard
+            if progress_queue is not None:
+                progress_queue.put(('turn', worker_id, game_idx + 1, num_games, 0))
 
-            # Exploration vs Exploitation
-            if game.turn_count < exp_moves:
-                probs_sum = np.sum(policy_probs)
-                if probs_sum > 0:
-                    normalized_probs = policy_probs / probs_sum
-                    action_idx = np.random.choice(len(policy_probs), p=normalized_probs)
+            while not game.game_over():
+                state_tensor = state_to_tensor(game, num_channels=in_channels)
+                active_player = game.get_current_player()
+                active_id = active_player.playerID
+
+                # AlphaZero MCTS search from neutral perspective
+                neutral_state = game.change_perspective()
+                policy_probs = mcts.search(neutral_state)
+                
+                game_history.append((state_tensor, policy_probs, active_id))
+
+                # Exploration vs Exploitation
+                if game.turn_count < exp_moves:
+                    probs_sum = np.sum(policy_probs)
+                    if probs_sum > 0:
+                        normalized_probs = policy_probs / probs_sum
+                        action_idx = np.random.choice(len(policy_probs), p=normalized_probs)
+                    else:
+                        action_idx = np.random.choice(len(policy_probs))
                 else:
-                    action_idx = np.random.choice(len(policy_probs))
-            else:
-                action_idx = np.argmax(policy_probs)
+                    action_idx = np.argmax(policy_probs)
+                    
+                action = game.int_to_player_action(action_idx)
+                action = game.change_perspectiv_for_action(action)
                 
-            action = game.int_to_player_action(action_idx)
-            action = game.change_perspectiv_for_action(action)
-            
-            # Double check if action fails path blocking
-            test_game = game.clone()
-            try:
-                test_game.player_action(action)
-            except RuntimeError:
-                action = game.shortest_path_to_win_next_move(game.get_current_player())
-                
-            game.player_action(action)
-            game.next_turn()
+                # Double check if action fails path blocking
+                test_game = game.clone()
+                try:
+                    test_game.player_action(action)
+                except RuntimeError:
+                    action = game.shortest_path_to_win_next_move(game.get_current_player())
+                    
+                game.player_action(action)
+                game.next_turn()
 
-        # End of game, assign rewards
-        winner = game.get_winner()
-        winner_val = 0
-        if winner is not None:
-            winner_val = 1 if winner.playerID == Symbol.PLAYER_1 else 2
+                # Stream live turn updates to the dashboard
+                if progress_queue is not None:
+                    progress_queue.put(('turn', worker_id, game_idx + 1, num_games, game.turn_count))
 
-        if progress_queue is not None:
-            progress_queue.put((worker_id, game_idx + 1, num_games, winner_val))
-        else:
-            print(f"Worker {worker_id}: Game {game_idx + 1}/{num_games} finished. Winner: {winner.playerID.value if winner else 'Draw'}")
-        
-        total_moves = len(game_history)
-        
-        # Calculate distance advantage if draw / timeout
-        draw_margin = 0.0
-        if winner is None:
-            p1 = game.board.players[0]
-            p2 = game.board.players[1]
-            d1 = game.shortest_path_to_win(p1)
-            d2 = game.shortest_path_to_win(p2)
-            tot = d1 + d2
-            if tot > 0:
-                draw_margin = (d2 - d1) / tot  # positive if p1 closer
-
-        for turn_index, (st, pol, a_id) in enumerate(game_history):
-            discount = 0.99 ** (total_moves - turn_index - 1)
+            # End of game, assign rewards
+            winner = game.get_winner()
+            winner_val = 0
             if winner is not None:
-                if winner.playerID == a_id:
-                    value = 1.0 * discount
-                else:
-                    value = -1.0 * discount
+                winner_val = 1 if winner.playerID == Symbol.PLAYER_1 else 2
+
+            if progress_queue is not None:
+                progress_queue.put(('game_done', worker_id, game_idx + 1, num_games, winner_val))
             else:
-                p1 = game.board.players[0]
-                player_margin = draw_margin if a_id == p1.playerID else -draw_margin
-                # Scale by 0.8 so that reaching the goal (1.0) is strictly superior
-                value = (0.8 * player_margin) * discount
-            data.append((st, pol, value))
+                print(f"Worker {worker_id}: Game {game_idx + 1}/{num_games} finished. Winner: {winner.playerID.value if winner else 'Draw'}")
             
-    return data
+            total_moves = len(game_history)
+            
+            # Calculate distance advantage if draw / timeout
+            draw_margin = 0.0
+            if winner is None:
+                p1 = game.board.players[0]
+                p2 = game.board.players[1]
+                d1 = game.shortest_path_to_win(p1)
+                d2 = game.shortest_path_to_win(p2)
+                tot = d1 + d2
+                if tot > 0:
+                    draw_margin = (d2 - d1) / tot  # positive if p1 closer
+
+            for turn_index, (st, pol, a_id) in enumerate(game_history):
+                discount = 0.99 ** (total_moves - turn_index - 1)
+                if winner is not None:
+                    if winner.playerID == a_id:
+                        value = 1.0 * discount
+                    else:
+                        value = -1.0 * discount
+                else:
+                    p1 = game.board.players[0]
+                    player_margin = draw_margin if a_id == p1.playerID else -draw_margin
+                    # Scale by 0.8 so that reaching the goal (1.0) is strictly superior
+                    value = (0.8 * player_margin) * discount
+                data.append((st, pol, value))
+                
+        return data
+
+    except Exception as e:
+        traceback.print_exc()
+        if progress_queue is not None:
+            try:
+                progress_queue.put(('error', worker_id, str(e)))
+            except Exception:
+                pass
+        raise
 
 def collect_self_play_data_multiprocess(num_games=10, mcts_searches=400, model=None, exp_moves=10, num_workers=8, dashboard=None):
     """
@@ -152,13 +174,33 @@ def collect_self_play_data_multiprocess(num_games=10, mcts_searches=400, model=N
             async_res = pool.starmap_async(self_play_worker, args_list)
             while not async_res.ready():
                 while not progress_queue.empty():
-                    wid, g_idx, tot_g, win_v = progress_queue.get()
-                    dashboard.update_self_play(wid, g_idx, tot_g, win_v)
+                    msg = progress_queue.get()
+                    ev_type = msg[0]
+                    if ev_type == 'turn':
+                        _, wid, g_idx, tot_g, turn = msg
+                        dashboard.update_worker_turn(wid, g_idx, tot_g, turn)
+                    elif ev_type == 'game_done':
+                        _, wid, g_idx, tot_g, win_v = msg
+                        dashboard.update_self_play(wid, g_idx, tot_g, win_v)
+                    elif ev_type == 'error':
+                        _, wid, err_str = msg
+                        dashboard.set_worker_error(wid, err_str)
+                dashboard.tick()
                 time.sleep(0.1)
+
             # Drain any remaining progress updates
             while not progress_queue.empty():
-                wid, g_idx, tot_g, win_v = progress_queue.get()
-                dashboard.update_self_play(wid, g_idx, tot_g, win_v)
+                msg = progress_queue.get()
+                ev_type = msg[0]
+                if ev_type == 'turn':
+                    _, wid, g_idx, tot_g, turn = msg
+                    dashboard.update_worker_turn(wid, g_idx, tot_g, turn)
+                elif ev_type == 'game_done':
+                    _, wid, g_idx, tot_g, win_v = msg
+                    dashboard.update_self_play(wid, g_idx, tot_g, win_v)
+                elif ev_type == 'error':
+                    _, wid, err_str = msg
+                    dashboard.set_worker_error(wid, err_str)
             results = async_res.get()
     else:
         with ctx.Pool(num_workers) as pool:
@@ -179,6 +221,7 @@ def eval_match_worker(worker_id, num_games, candidate_state_dict, best_state_dic
     """
     Worker function that plays evaluation matches between candidate and champion models in parallel.
     """
+    torch.set_num_threads(1)
     from quoridor.ai.alphazero_mcts import AlphaZeroAgent
     from quoridor.ai.baseline import play_match
     
@@ -236,6 +279,7 @@ def eval_baseline_match_worker(worker_id, num_games, candidate_state_dict, basel
     """
     Worker function that plays evaluation matches between candidate model and a baseline agent (e.g. TryToBeSmartAgent).
     """
+    torch.set_num_threads(1)
     from quoridor.ai.alphazero_mcts import AlphaZeroAgent
     from quoridor.ai.baseline import play_match, TryToBeSmartAgent, TryToBeSmartAgentWithRandomBlocking
     
@@ -366,4 +410,3 @@ def evaluate_models_multiprocess(candidate_model, best_model, games=20, num_sear
     if verbose:
         print(f"\nParallel Evaluation Complete: Candidate Wins: {total_wins}, Losses: {total_losses}, Draws: {total_draws}")
     return total_wins, total_losses, total_draws
-
