@@ -125,6 +125,13 @@ source .venv/bin/activate
 
 ### 2. Starting Continuous Training
 
+When launched, training renders a **live in-place terminal dashboard** displaying:
+- Each worker's individual progress bar (`x/30 games`) and status (`Playing` or `Finished`).
+- Live match outcomes (`P1 Wins`, `P2 Wins`, and `Draws` with percentages).
+- Supervised training loss progression across epochs.
+- Two-stage gating outcomes (Stage 1 vs `TryToBeSmartAgent`, Stage 2 vs Champion).
+- Each generation's dashboard freezes in place upon completion with the next generation starting cleanly beneath it.
+
 > **Tip:** In Python 3.13+, executing `../.venv/bin/python` from a subdirectory triggers a harmless `<frozen site>: RuntimeWarning: Unexpected value in sys.prefix` due to the `..` in the invocation path. To avoid this warning, run directly from the project root using `.venv/bin/python` or activate the environment first.
 
 #### Option A: Run from Project Root (Recommended)

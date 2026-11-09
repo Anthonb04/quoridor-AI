@@ -2,12 +2,14 @@ import torch
 import torch.multiprocessing as mp
 import numpy as np
 import random
+import time
 
 from quoridor.game import Game
+from quoridor.boardTypes import Symbol
 from quoridor.ai.alphazero_mcts import AlphaZeroMCTS
 from model import QuoridorNet
 
-def self_play_worker(worker_id, num_games, mcts_searches, model_state_dict, exp_moves):
+def self_play_worker(worker_id, num_games, mcts_searches, model_state_dict, exp_moves, progress_queue=None):
     """
     Worker function that runs self-play games. Each worker instantiates its own 
     copy of the model to avoid CUDA IPC sharing issues and ensure lock-free 
@@ -80,7 +82,14 @@ def self_play_worker(worker_id, num_games, mcts_searches, model_state_dict, exp_
 
         # End of game, assign rewards
         winner = game.get_winner()
-        print(f"Worker {worker_id}: Game {game_idx + 1}/{num_games} finished. Winner: {winner.playerID.value if winner else 'Draw'}")
+        winner_val = 0
+        if winner is not None:
+            winner_val = 1 if winner.playerID == Symbol.PLAYER_1 else 2
+
+        if progress_queue is not None:
+            progress_queue.put((worker_id, game_idx + 1, num_games, winner_val))
+        else:
+            print(f"Worker {worker_id}: Game {game_idx + 1}/{num_games} finished. Winner: {winner.playerID.value if winner else 'Draw'}")
         
         total_moves = len(game_history)
         
@@ -111,12 +120,14 @@ def self_play_worker(worker_id, num_games, mcts_searches, model_state_dict, exp_
             
     return data
 
-def collect_self_play_data_multiprocess(num_games=10, mcts_searches=400, model=None, exp_moves=10, num_workers=8):
+def collect_self_play_data_multiprocess(num_games=10, mcts_searches=400, model=None, exp_moves=10, num_workers=8, dashboard=None):
     """
     Spawns multiple processes to generate self-play data in parallel.
     With 8 workers, 50 games are divided so each worker plays ~6 games simultaneously.
+    If dashboard is provided, streams progress updates live to the dashboard.
     """
-    print(f"Starting {num_workers} parallel workers to generate {num_games} games...")
+    if dashboard is None:
+        print(f"Starting {num_workers} parallel workers to generate {num_games} games...")
     
     # 1. Pull the model weights to CPU memory so they can be securely passed to worker processes
     model.eval()
@@ -132,19 +143,39 @@ def collect_self_play_data_multiprocess(num_games=10, mcts_searches=400, model=N
     
     # 4. Launch workers in parallel
     combined_data = []
-    with ctx.Pool(num_workers) as pool:
-        args_list = [(i, worker_games[i], mcts_searches, model_state_dict, exp_moves) for i in range(num_workers)]
-        # This will block until all workers are finished generating their games
-        results = pool.starmap(self_play_worker, args_list)
+
+    if dashboard is not None:
+        manager = ctx.Manager()
+        progress_queue = manager.Queue()
+        with ctx.Pool(num_workers) as pool:
+            args_list = [(i, worker_games[i], mcts_searches, model_state_dict, exp_moves, progress_queue) for i in range(num_workers)]
+            async_res = pool.starmap_async(self_play_worker, args_list)
+            while not async_res.ready():
+                while not progress_queue.empty():
+                    wid, g_idx, tot_g, win_v = progress_queue.get()
+                    dashboard.update_self_play(wid, g_idx, tot_g, win_v)
+                time.sleep(0.1)
+            # Drain any remaining progress updates
+            while not progress_queue.empty():
+                wid, g_idx, tot_g, win_v = progress_queue.get()
+                dashboard.update_self_play(wid, g_idx, tot_g, win_v)
+            results = async_res.get()
+    else:
+        with ctx.Pool(num_workers) as pool:
+            args_list = [(i, worker_games[i], mcts_searches, model_state_dict, exp_moves, None) for i in range(num_workers)]
+            results = pool.starmap(self_play_worker, args_list)
         
     for res in results:
         combined_data.extend(res)
         
-    print(f"Successfully generated {len(combined_data)} total states from {num_games} parallel games.")
+    if dashboard is not None:
+        dashboard.finish_self_play(len(combined_data))
+    else:
+        print(f"Successfully generated {len(combined_data)} total states from {num_games} parallel games.")
     return combined_data
 
 
-def eval_match_worker(worker_id, num_games, candidate_state_dict, best_state_dict, num_searches, start_offset):
+def eval_match_worker(worker_id, num_games, candidate_state_dict, best_state_dict, num_searches, start_offset, verbose=True):
     """
     Worker function that plays evaluation matches between candidate and champion models in parallel.
     """
@@ -195,12 +226,13 @@ def eval_match_worker(worker_id, num_games, candidate_state_dict, best_state_dic
             else:
                 draws += 1
                 
-        print(f"Eval Worker {worker_id}: Finished Game {i+1}/{num_games} (Match game #{game_num+1})")
+        if verbose:
+            print(f"Eval Worker {worker_id}: Finished Game {i+1}/{num_games} (Match game #{game_num+1})")
         
     return cand_wins, losses, draws
 
 
-def eval_baseline_match_worker(worker_id, num_games, candidate_state_dict, baseline_agent_name, num_searches, start_offset):
+def eval_baseline_match_worker(worker_id, num_games, candidate_state_dict, baseline_agent_name, num_searches, start_offset, verbose=True):
     """
     Worker function that plays evaluation matches between candidate model and a baseline agent (e.g. TryToBeSmartAgent).
     """
@@ -247,18 +279,20 @@ def eval_baseline_match_worker(worker_id, num_games, candidate_state_dict, basel
             else:
                 draws += 1
                 
-        print(f"Baseline Eval Worker {worker_id}: Finished Game {i+1}/{num_games} (Match game #{game_num+1})")
+        if verbose:
+            print(f"Baseline Eval Worker {worker_id}: Finished Game {i+1}/{num_games} (Match game #{game_num+1})")
         
     return cand_wins, losses, draws
 
 
-def evaluate_against_baseline_multiprocess(candidate_model, baseline_agent_name="TryToBeSmart", games=10, num_searches=400, num_workers=10):
+def evaluate_against_baseline_multiprocess(candidate_model, baseline_agent_name="TryToBeSmart", games=10, num_searches=400, num_workers=10, verbose=True):
     """
     Pits candidate_model against a classical baseline agent across parallel worker processes.
     Returns: (candidate_wins, losses, draws)
     """
     actual_workers = min(num_workers, games)
-    print(f"\n--- Evaluating Candidate Model vs {baseline_agent_name} ({games} games using {actual_workers} parallel workers) ---")
+    if verbose:
+        print(f"\n--- Evaluating Candidate Model vs {baseline_agent_name} ({games} games using {actual_workers} parallel workers) ---")
     
     candidate_model.eval()
     candidate_state_dict = {k: v.cpu() for k, v in candidate_model.state_dict().items()}
@@ -277,7 +311,7 @@ def evaluate_against_baseline_multiprocess(candidate_model, baseline_agent_name=
     ctx = mp.get_context('spawn')
     with ctx.Pool(actual_workers) as pool:
         args_list = [
-            (i, worker_games[i], candidate_state_dict, baseline_agent_name, num_searches, start_offsets[i])
+            (i, worker_games[i], candidate_state_dict, baseline_agent_name, num_searches, start_offsets[i], verbose)
             for i in range(actual_workers)
         ]
         results = pool.starmap(eval_baseline_match_worker, args_list)
@@ -286,18 +320,20 @@ def evaluate_against_baseline_multiprocess(candidate_model, baseline_agent_name=
     total_losses = sum(r[1] for r in results)
     total_draws = sum(r[2] for r in results)
     
-    print(f"\nParallel Baseline Evaluation Complete: Candidate Wins: {total_wins}, Losses: {total_losses}, Draws: {total_draws}")
+    if verbose:
+        print(f"\nParallel Baseline Evaluation Complete: Candidate Wins: {total_wins}, Losses: {total_losses}, Draws: {total_draws}")
     return total_wins, total_losses, total_draws
 
 
-def evaluate_models_multiprocess(candidate_model, best_model, games=20, num_searches=400, num_workers=10):
+def evaluate_models_multiprocess(candidate_model, best_model, games=20, num_searches=400, num_workers=10, verbose=True):
     """
     Pits candidate_model against best_model using parallel worker processes.
     Reduces evaluation time by ~10x (from 35 minutes down to ~3 minutes).
     Returns: (candidate_wins, losses, draws)
     """
     actual_workers = min(num_workers, games)
-    print(f"\n--- Evaluating Candidate Model vs Best Model ({games} games using {actual_workers} parallel workers) ---")
+    if verbose:
+        print(f"\n--- Evaluating Candidate Model vs Best Model ({games} games using {actual_workers} parallel workers) ---")
     
     candidate_model.eval()
     best_model.eval()
@@ -318,7 +354,7 @@ def evaluate_models_multiprocess(candidate_model, best_model, games=20, num_sear
     ctx = mp.get_context('spawn')
     with ctx.Pool(actual_workers) as pool:
         args_list = [
-            (i, worker_games[i], candidate_state_dict, best_state_dict, num_searches, start_offsets[i])
+            (i, worker_games[i], candidate_state_dict, best_state_dict, num_searches, start_offsets[i], verbose)
             for i in range(actual_workers)
         ]
         results = pool.starmap(eval_match_worker, args_list)
@@ -327,6 +363,7 @@ def evaluate_models_multiprocess(candidate_model, best_model, games=20, num_sear
     total_losses = sum(r[1] for r in results)
     total_draws = sum(r[2] for r in results)
     
-    print(f"\nParallel Evaluation Complete: Candidate Wins: {total_wins}, Losses: {total_losses}, Draws: {total_draws}")
+    if verbose:
+        print(f"\nParallel Evaluation Complete: Candidate Wins: {total_wins}, Losses: {total_losses}, Draws: {total_draws}")
     return total_wins, total_losses, total_draws
 

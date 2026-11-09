@@ -28,6 +28,8 @@ if os.path.isdir(_SCRIPT_DIR):
     if _SCRIPT_DIR not in sys.path:
         sys.path.insert(0, _SCRIPT_DIR)
 
+from dashboard import GenerationDashboard
+
 
 # Global Constants
 BOARD_SIZE = 9
@@ -318,17 +320,23 @@ def collect_self_play_data(num_games=10, mcts_searches=200, is_alphazero=False, 
 
     return data
 
-def train(model, dataset_data, epochs=20, batch_size=32, lr=0.001):
+def train(model, dataset_data, epochs=20, batch_size=32, lr=0.001, dashboard=None):
     """
     Trains the network on the collected dataset.
     """
+    if not dataset_data:
+        if not dashboard:
+            print("No training data provided.")
+        return
+
     dataset = QuoridorDataset(dataset_data)
     loader = DataLoader(dataset, batch_size=batch_size, shuffle=True)
 
     optimizer = optim.Adam(model.parameters(), lr=lr, weight_decay=1e-4)
 
     model.train()
-    print("Starting training...")
+    if not dashboard:
+        print("Starting training...")
     for epoch in range(epochs):
         epoch_policy_loss = 0.0
         epoch_value_loss = 0.0
@@ -356,10 +364,17 @@ def train(model, dataset_data, epochs=20, batch_size=32, lr=0.001):
             epoch_value_loss += value_loss.item()
             epoch_total_loss += total_loss.item()
 
-        print(f"Epoch {epoch+1:02d}/{epochs:02d} | "                           
-            f"Policy Loss: {epoch_policy_loss/len(loader):.4f} | "           
-            f"Value Loss: {epoch_value_loss/len(loader):.4f} | "             
-            f"Total Loss: {epoch_total_loss/len(loader):.4f}")
+        avg_loss = epoch_total_loss / len(loader)
+        avg_pol = epoch_policy_loss / len(loader)
+        avg_val = epoch_value_loss / len(loader)
+
+        if dashboard is not None:
+            dashboard.update_training_epoch(epoch + 1, epochs, avg_loss, avg_pol, avg_val)
+        else:
+            print(f"Epoch {epoch+1:02d}/{epochs:02d} | "                           
+                f"Policy Loss: {avg_pol:.4f} | "           
+                f"Value Loss: {avg_val:.4f} | "             
+                f"Total Loss: {avg_loss:.4f}")
         
 
 def load_model(filepath="quoridor_senet_model.pth", default_channels=NUM_CHANNELS, default_se=True):
@@ -419,25 +434,25 @@ def train_from_scratch():
     print("Model saved to quoridor_senet_model.pth!")
     return training_data
 
-def evaluate_models(candidate_model, best_model, games=20, num_workers=10):
+def evaluate_models(candidate_model, best_model, games=20, num_workers=10, verbose=True):
     """
     Pits the candidate model against the best model across parallel workers.
     Returns the number of games won by the candidate model, losses, and draws.
     """
     from multiprocess_self_play import evaluate_models_multiprocess
-    return evaluate_models_multiprocess(candidate_model, best_model, games=games, num_searches=400, num_workers=num_workers)
+    return evaluate_models_multiprocess(candidate_model, best_model, games=games, num_searches=400, num_workers=num_workers, verbose=verbose)
 
 
-def evaluate_baseline(candidate_model, baseline_agent_name="TryToBeSmart", games=10, num_workers=10):
+def evaluate_baseline(candidate_model, baseline_agent_name="TryToBeSmart", games=10, num_workers=10, verbose=True):
     """
     Pits the candidate model against a classical baseline (TryToBeSmart) across parallel workers.
     Returns the number of games won by the candidate model, losses, and draws.
     """
     from multiprocess_self_play import evaluate_against_baseline_multiprocess
-    return evaluate_against_baseline_multiprocess(candidate_model, baseline_agent_name=baseline_agent_name, games=games, num_searches=400, num_workers=num_workers)
+    return evaluate_against_baseline_multiprocess(candidate_model, baseline_agent_name=baseline_agent_name, games=games, num_searches=400, num_workers=num_workers, verbose=verbose)
 
 
-def train_alphaZero_style(filepath="quoridor_senet_model.pth", training_data=None, data_it=100, evaluation_it=20, baseline_eval_it=10, baseline_agent_name="TryToBeSmart", exp_moves=10, epoch=20, batch_size=32, lr=0.001, max_data_size=50000, generation=0) -> list:
+def train_alphaZero_style(filepath="quoridor_senet_model.pth", training_data=None, data_it=100, evaluation_it=20, baseline_eval_it=10, baseline_agent_name="TryToBeSmart", exp_moves=10, epoch=20, batch_size=32, lr=0.001, max_data_size=50000, generation=0, total_generations=100) -> list:
     """Trains the network AlphaZero-style via self-play, then updates the model.
 
     The model plays games against itself to generate training data. It then trains 
@@ -460,6 +475,7 @@ def train_alphaZero_style(filepath="quoridor_senet_model.pth", training_data=Non
         lr: The learning rate for the optimizer.
         max_data_size: Maximum number of states to keep in the replay buffer.
         generation: Current generation counter for logging.
+        total_generations: Total generation count target.
 
     Returns:
         - training_data: The updated list of collected training data.
@@ -471,28 +487,44 @@ def train_alphaZero_style(filepath="quoridor_senet_model.pth", training_data=Non
     # 1. Initialize Model
     best_model = load_model(filepath)
 
-    # 2. Collect training data (now using parallel processes with 400 searches)
-    new_data = collect_self_play_data_multiprocess(num_games=data_it, mcts_searches=400, model=best_model, exp_moves=exp_moves, num_workers=11)
+    num_workers = 11
+    base_games = data_it // num_workers
+    extra_games = data_it % num_workers
+    worker_games = [base_games + (1 if i < extra_games else 0) for i in range(num_workers)]
+
+    # Initialize live generation dashboard
+    dashboard = GenerationDashboard(
+        generation=generation,
+        total_generations=total_generations,
+        total_games=data_it,
+        num_workers=num_workers,
+        worker_games=worker_games
+    )
+
+    # 2. Collect training data with live worker updates
+    new_data = collect_self_play_data_multiprocess(
+        num_games=data_it,
+        mcts_searches=400,
+        model=best_model,
+        exp_moves=exp_moves,
+        num_workers=num_workers,
+        dashboard=dashboard
+    )
     training_data.extend(new_data)
     
     # Enforce maximum replay buffer size (keep only the newest data)
     if len(training_data) > max_data_size:
-        print(f"Replay buffer exceeded {max_data_size}. Discarding {len(training_data) - max_data_size} oldest samples.")
         training_data = training_data[-max_data_size:]
-    else:
-        print(f"Current replay buffer size: {len(training_data)} samples.")
     
     # Save the updated replay buffer immediately so data is NEVER lost
     save_training_data(training_data, filepath="latest_replay_buffer_senet.pt")
-    print("Replay buffer checkpoint saved to latest_replay_buffer_senet.pt.")
 
     # 3. Train the new model
     candidate_model = copy.deepcopy(best_model)
-    train(candidate_model, training_data, epochs=epoch, batch_size=batch_size, lr=lr)
+    train(candidate_model, training_data, epochs=epoch, batch_size=batch_size, lr=lr, dashboard=dashboard)
 
     # Save candidate model checkpoint to disk before evaluation
     torch.save(candidate_model.state_dict(), "candidate_model.pth")
-    print("Candidate model checkpoint saved to candidate_model.pth.")
 
     # 4. Two-Stage Model Gating Evaluation:
     # Candidate must score at least 55% of points (draws = 0.5) against BOTH:
@@ -503,51 +535,53 @@ def train_alphaZero_style(filepath="quoridor_senet_model.pth", training_data=Non
 
     # --- STAGE 1: Baseline Evaluation (TryToBeSmartAgent) ---
     baseline_threshold = baseline_eval_it * 0.55
-    print(f"\n--- Stage 1: Evaluating Candidate vs {baseline_agent_name} ({baseline_eval_it} games) ---")
+    dashboard.start_baseline_eval(baseline_agent_name, baseline_eval_it)
     try:
-        base_wins, base_losses, base_draws = evaluate_baseline(candidate_model, baseline_agent_name=baseline_agent_name, games=baseline_eval_it)
+        base_wins, base_losses, base_draws = evaluate_baseline(candidate_model, baseline_agent_name=baseline_agent_name, games=baseline_eval_it, verbose=False)
     except Exception as e:
-        print(f"Baseline evaluation error: {e}. Keeping current champion.")
         import traceback
         traceback.print_exc()
         base_wins, base_losses, base_draws = 0, baseline_eval_it, 0
 
     base_points = base_wins + 0.5 * base_draws
-    if base_points < baseline_threshold:
-        print(f"New model rejected (failed baseline)! Score: {base_points:.1f}/{baseline_eval_it} (Threshold: {baseline_threshold:.1f}) | Wins: {base_wins}, Losses: {base_losses}, Draws: {base_draws}. Skipping champion evaluation.")
+    base_passed = (base_points >= baseline_threshold)
+    dashboard.update_baseline_eval(base_wins, base_losses, base_draws, base_points, baseline_eval_it, base_passed)
+
+    if not base_passed:
         status = f"Rejected (Failed Baseline: {base_points:.1f}/{baseline_eval_it} [{base_wins}W-{base_losses}L-{base_draws}D])"
         with open(log_file, "a") as f:
             f.write(f"Generation {generation}: {status}\n")
+        dashboard.finish_generation(status)
         return training_data
-
-    print(f"Stage 1 Passed! Score: {base_points:.1f}/{baseline_eval_it} vs {baseline_agent_name}. Proceeding to Stage 2 (Champion match)...")
 
     # --- STAGE 2: Champion Evaluation (best_model) ---
     champ_threshold = evaluation_it * 0.55
-    print(f"\n--- Stage 2: Evaluating Candidate vs Current Champion ({evaluation_it} games) ---")
+    dashboard.start_champion_eval(evaluation_it)
     try:
-        candidate_wins, losses, draws = evaluate_models(candidate_model, best_model, games=evaluation_it)
+        candidate_wins, losses, draws = evaluate_models(candidate_model, best_model, games=evaluation_it, verbose=False)
     except Exception as e:
-        print(f"Champion evaluation error: {e}. Keeping current champion and preserving training data.")
         import traceback
         traceback.print_exc()
         candidate_wins, losses, draws = 0, evaluation_it, 0
 
     candidate_points = candidate_wins + 0.5 * draws
-    if candidate_points >= champ_threshold:
-        print(f"New model accepted! Won both baseline ({base_points:.1f}/{baseline_eval_it}) and champion ({candidate_points:.1f}/{evaluation_it})!")
+    champ_accepted = (candidate_points >= champ_threshold)
+    dashboard.update_champion_eval(candidate_wins, losses, draws, candidate_points, evaluation_it, champ_accepted)
+
+    backup_path = f"../models/quoridor_senet_model_gen_{generation}.pth" if champ_accepted else None
+    if champ_accepted:
         status = f"Accepted (Baseline: {base_points:.1f}/{baseline_eval_it} [{base_wins}W-{base_losses}L-{base_draws}D] | Champion: {candidate_points:.1f}/{evaluation_it} [{candidate_wins}W-{losses}L-{draws}D])"
         best_model = candidate_model
         # Save the new best model to disk
         torch.save(best_model.state_dict(), filepath)
-        print(f"New best model saved to {filepath}")
+        shutil.copy(filepath, backup_path)
     else:
-        print(f"New model rejected (failed champion). Score: {candidate_points:.1f}/{evaluation_it} (Threshold: {champ_threshold:.1f}) | Wins: {candidate_wins}, Losses: {losses}, Draws: {draws}. Keeping old champion.")
         status = f"Rejected (Failed Champion: Baseline: {base_points:.1f}/{baseline_eval_it} [{base_wins}W-{base_losses}L-{base_draws}D] | Champion: {candidate_points:.1f}/{evaluation_it} [{candidate_wins}W-{losses}L-{draws}D])"
 
     with open(log_file, "a") as f:
         f.write(f"Generation {generation}: {status}\n")
 
+    dashboard.finish_generation(status, backup_path=backup_path)
     return training_data
 
 def generate_more_mcts_training_data(iteration=5, matches=500):
@@ -650,28 +684,22 @@ if __name__ == "__main__":
     
     for generation in range(start_generation, start_generation + total_generations):
         gen_start_time = time.time()
-        print(f"\n========== SE-NET GENERATION {generation+1}/{start_generation + total_generations} ==========")
-        
-        # Calculate and print ETA if we have previous data
-        if gen_durations:
-            avg_duration = sum(gen_durations) / len(gen_durations)
-            gens_remaining = (start_generation + total_generations) - generation
-            eta_seconds = avg_duration * gens_remaining
-            eta_hours = int(eta_seconds // 3600)
-            eta_minutes = int((eta_seconds % 3600) // 60)
-            print(f"Estimated Time Remaining: ~{eta_hours}h {eta_minutes}m")
-        
 
-        data = train_alphaZero_style(filepath="quoridor_senet_model.pth", training_data=data, data_it=330, evaluation_it=20, baseline_eval_it=10, baseline_agent_name="TryToBeSmart", exp_moves=2, epoch=epoch, batch_size=batch_size, lr=0.0002, max_data_size=140000, generation=generation+1)
-        
-        # Save a backup for this generation
-        backup_path = f"../models/quoridor_senet_model_gen_{generation+1}.pth"
-        shutil.copy("quoridor_senet_model.pth", backup_path)
-        print(f"Generation {generation+1} model backed up to {backup_path}")
-        
-        # Save the current state of the replay buffer
-        save_training_data(data, filepath="latest_replay_buffer_senet.pt")
-        print(f"Replay buffer saved. You can safely stop and resume training now.")
+        data = train_alphaZero_style(
+            filepath="quoridor_senet_model.pth",
+            training_data=data,
+            data_it=330,
+            evaluation_it=20,
+            baseline_eval_it=10,
+            baseline_agent_name="TryToBeSmart",
+            exp_moves=2,
+            epoch=epoch,
+            batch_size=batch_size,
+            lr=0.0002,
+            max_data_size=140000,
+            generation=generation+1,
+            total_generations=start_generation + total_generations
+        )
         
         gen_end_time = time.time()
         gen_durations.append(gen_end_time - gen_start_time)
